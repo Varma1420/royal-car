@@ -9,7 +9,7 @@ window.HUNTERZ_CONFIG = {
     name: "ROYAL CAR ACCESSORIES",
     shortName: "ROYAL CAR ACCESSORIES",
     tagline: "Car Accessories · Vijayawada",
-    logoPath: "assets/logo/royal-car-accessories-logo.svg?v=20261216b",
+    logoPath: "assets/logo/royal-car-accessories-logo.svg?v=20261217c",
     copyright: "Copyright © 2026 ROYAL CAR ACCESSORIES."
   },
 
@@ -109,7 +109,7 @@ window.HUNTERZ_CONFIG = {
       startingFrom: "from ₹55,000",
       suits: "ALL VEHICLES",
       // Studio service photo
-      image: "assets/images/services/ppf.png",
+      image: "assets/images/services/ppf.jpg?v=20261217a",
       alt: "Paint protection film being applied at ROYAL CAR ACCESSORIES"
     },
     {
@@ -122,7 +122,7 @@ window.HUNTERZ_CONFIG = {
       startingFrom: "from ₹12,000",
       suits: "NEW & USED CARS",
       // Studio service photo
-      image: "assets/images/services/ceramic.png",
+      image: "assets/images/services/ceramic.jpg?v=20261217a",
       alt: "Ceramic coating application on paintwork at ROYAL CAR ACCESSORIES"
     },
     {
@@ -135,7 +135,7 @@ window.HUNTERZ_CONFIG = {
       startingFrom: "from ₹20,000",
       suits: "HATCH · SEDAN · SUV",
       // Studio service photo
-      image: "assets/images/services/alloys.png",
+      image: "assets/images/services/alloys.jpg?v=20261217a",
       alt: "Alloy wheels display wall at ROYAL CAR ACCESSORIES"
     },
     {
@@ -148,7 +148,7 @@ window.HUNTERZ_CONFIG = {
       startingFrom: "from ₹60,000",
       suits: "4×4 & PICKUPS",
       // Studio service photo
-      image: "assets/images/services/4x4.png",
+      image: "assets/images/services/4x4.jpg?v=20261217a",
       alt: "Modified 4x4 pickup built by ROYAL CAR ACCESSORIES"
     },
     {
@@ -161,7 +161,7 @@ window.HUNTERZ_CONFIG = {
       startingFrom: "from ₹8,000",
       suits: "CUSTOM CABINS",
       // Studio service photo
-      image: "assets/images/services/interior.png",
+      image: "assets/images/services/interior.jpg?v=20261217a",
       alt: "Custom leather interior and steering upgrade at ROYAL CAR ACCESSORIES"
     },
     {
@@ -174,7 +174,7 @@ window.HUNTERZ_CONFIG = {
       startingFrom: "from ₹500",
       suits: "ALL MAKES",
       // Studio service photo
-      image: "assets/images/services/accessories.jpg",
+      image: "assets/images/services/accessories.jpg?v=20261217a",
       alt: "Automotive accessories installed at ROYAL CAR ACCESSORIES",
       shopLink: "#/shop",
       shopLinkLabel: "Shop accessories online →"
@@ -189,7 +189,7 @@ window.HUNTERZ_CONFIG = {
       startingFrom: "from ₹30,000",
       suits: "MAHINDRA THAR",
       // Studio service photo
-      image: "assets/images/services/thar.jpg",
+      image: "assets/images/services/thar.jpg?v=20261217a",
       alt: "Black modified Mahindra Thar customized at ROYAL CAR ACCESSORIES"
     },
     {
@@ -202,7 +202,7 @@ window.HUNTERZ_CONFIG = {
       startingFrom: "from ₹10,000",
       suits: "DOORS & CABIN",
       // Studio service photo
-      image: "assets/images/services/soundproofing.png",
+      image: "assets/images/services/soundproofing.jpg?v=20261217a",
       alt: "Acoustic sound proofing insulation installed at ROYAL CAR ACCESSORIES"
     },
     {

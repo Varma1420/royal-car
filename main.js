@@ -88,6 +88,30 @@
     streamingStarted: false
   };
 
+  // Persistent service image cache & state (prevents reload/reset on scroll or hash navigation)
+  const serviceImageCache = new Map();
+  const serviceSectionState = { entered: false, activeIndex: 0 };
+  let serviceCleanupFn = null;
+
+  function preloadServiceImages() {
+    CFG.services
+      .filter((s) => s.featured && s.image)
+      .forEach((srv) => {
+        if (serviceImageCache.has(srv.image)) return;
+        const img = new Image();
+        img.decoding = "async";
+        img.src = srv.image;
+        const warm = () => {
+          if (typeof img.decode === "function") {
+            img.decode().catch(() => {});
+          }
+        };
+        if (img.complete) warm();
+        else img.addEventListener("load", warm, { once: true });
+        serviceImageCache.set(srv.image, img);
+      });
+  }
+
   // ---- Utilities ----
   function escapeHtml(str) {
     return String(str == null ? "" : str)
@@ -124,16 +148,17 @@
   function getFrameUrl(kind, zeroIndex) {
     const spec = CFG.frames[kind];
     if (Array.isArray(spec.clips) && spec.clips.length) {
+      const versionSuffix = kind === "hero" ? "?v=20261217red" : "";
       let remaining = zeroIndex;
       for (let i = 0; i < spec.clips.length; i++) {
         const clip = spec.clips[i];
         if (remaining < clip.count) {
-          return clip.dir + "/" + frameFileName(clip.prefix, remaining + 1, clip.pad, clip.ext);
+          return clip.dir + "/" + frameFileName(clip.prefix, remaining + 1, clip.pad, clip.ext) + versionSuffix;
         }
         remaining -= clip.count;
       }
       const lastClip = spec.clips[spec.clips.length - 1];
-      return lastClip.dir + "/" + frameFileName(lastClip.prefix, lastClip.count, lastClip.pad, lastClip.ext);
+      return lastClip.dir + "/" + frameFileName(lastClip.prefix, lastClip.count, lastClip.pad, lastClip.ext) + versionSuffix;
     }
     const dir = framePool.isMobile ? spec.mobileDir : spec.desktopDir;
     return dir + "/" + frameFileName(spec.prefix, zeroIndex + 1, spec.pad, spec.ext);
@@ -836,8 +861,8 @@
         floorGlowY + targetH * 0.08,
         targetW * 0.85
       );
-      floorSheen.addColorStop(0, "rgba(214, 88, 6, 0.24)");
-      floorSheen.addColorStop(0.45, "rgba(130, 44, 4, 0.11)");
+      floorSheen.addColorStop(0, "rgba(215, 25, 32, 0.26)");
+      floorSheen.addColorStop(0.45, "rgba(139, 0, 0, 0.14)");
       floorSheen.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = floorSheen;
       ctx.fillRect(0, Math.max(0, floorGlowY - 60), targetW, targetH - Math.max(0, floorGlowY - 60));
@@ -851,8 +876,8 @@
         haloY,
         targetW * 0.96
       );
-      skyHalo.addColorStop(0, "rgba(204, 85, 0, 0.28)");
-      skyHalo.addColorStop(0.5, "rgba(120, 42, 4, 0.13)");
+      skyHalo.addColorStop(0, "rgba(215, 25, 32, 0.24)");
+      skyHalo.addColorStop(0.5, "rgba(168, 15, 23, 0.12)");
       skyHalo.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = skyHalo;
       ctx.fillRect(0, 0, targetW, targetH);
@@ -948,6 +973,10 @@
     if (grainTimer !== null) {
       clearInterval(grainTimer);
       grainTimer = null;
+    }
+    if (typeof serviceCleanupFn === "function") {
+      serviceCleanupFn();
+      serviceCleanupFn = null;
     }
   }
 
@@ -1284,10 +1313,10 @@
         </div>
 
         <!-- Part 1: 8 Featured Services Hover Accordion -->
-        <div id="services-accordion" class="services-accordion" role="region" aria-label="Featured studio services">
+        <div id="services-accordion" class="services-accordion${serviceSectionState.entered ? " is-entered is-interactive" : ""}" role="region" aria-label="Featured studio services">
           ${featuredServices
             .map((srv, idx) => {
-              const isOpen = idx === 0;
+              const isOpen = idx === serviceSectionState.activeIndex;
               return `
               <div id="service-${escapeHtml(srv.id)}" class="service-slide ${isOpen ? "is-open" : ""}"
                    data-index="${idx}"
@@ -1295,14 +1324,13 @@
                    role="button"
                    tabindex="0"
                    aria-expanded="${isOpen ? "true" : "false"}"
-                   aria-label="${escapeHtml(srv.num + " " + srv.name)}"
-                   style="transition-delay: ${idx * 0.08}s">
+                   aria-label="${escapeHtml(srv.num + " " + srv.name)}">
                 <div class="service-slide-media">
                   ${mediaSlotHtml({
                     src: srv.image,
                     alt: srv.alt,
                     fallbackName: srv.name,
-                    lazy: true
+                    lazy: false
                   })}
                 </div>
 
@@ -1636,18 +1664,26 @@
 
     const accordionEl = document.getElementById("services-accordion");
     if (accordionEl) {
-      const accObs = new IntersectionObserver(
-        (entries) => {
-          entries.forEach((entry) => {
-            if (entry.isIntersecting) {
-              accordionEl.classList.add("is-entered");
-              accObs.unobserve(accordionEl);
-            }
-          });
-        },
-        { threshold: 0.15 }
-      );
-      accObs.observe(accordionEl);
+      if (!serviceSectionState.entered) {
+        const accObs = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting) {
+                serviceSectionState.entered = true;
+                accordionEl.classList.add("is-entered");
+                window.setTimeout(() => {
+                  accordionEl.classList.add("is-interactive");
+                }, 950);
+                accObs.disconnect();
+              }
+            });
+          },
+          { threshold: 0.15 }
+        );
+        accObs.observe(accordionEl);
+      } else {
+        accordionEl.classList.add("is-entered", "is-interactive");
+      }
       setupServicesAccordion(accordionEl);
     }
 
@@ -1669,12 +1705,9 @@
         const acc = document.getElementById("services-accordion");
         if (acc && typeof idx === "number") {
           acc.dataset.hoverLockUntil = String(Date.now() + 1300);
-          const slides = acc.querySelectorAll(".service-slide");
-          slides.forEach((s, i) => {
-            const active = i === idx;
-            s.classList.toggle("is-open", active);
-            s.setAttribute("aria-expanded", active ? "true" : "false");
-          });
+          if (typeof acc._openSlide === "function") {
+            acc._openSlide(idx);
+          }
           scrollToWithNavOffset(acc);
         }
       });
@@ -1827,8 +1860,68 @@
   function setupServicesAccordion(accordionEl) {
     const slides = Array.from(accordionEl.querySelectorAll(".service-slide"));
     let hoverTimer = null;
+    let widthRaf = null;
+    let activeIndex = Math.max(0, slides.findIndex((s) => s.classList.contains("is-open")));
+
+    preloadServiceImages();
+
+    // Decode all visible service images immediately so transitions stay GPU-ready
+    slides.forEach((slide) => {
+      const img = slide.querySelector(".service-slide-media img");
+      if (!img) return;
+      img.decoding = "async";
+      const decodeLoaded = () => {
+        if (typeof img.decode === "function") img.decode().catch(() => {});
+      };
+      if (img.complete) decodeLoaded();
+      else img.addEventListener("load", decodeLoaded, { once: true });
+    });
+
+    // Lock expanded desktop image width so flex transitions never re-rasterize pixels per frame
+    function syncOpenPanelWidth() {
+      widthRaf = null;
+      if (window.innerWidth < 768) {
+        accordionEl.style.removeProperty("--service-open-w");
+        return;
+      }
+      const totalW = accordionEl.clientWidth || window.innerWidth;
+      const closedW = Math.max(68, window.innerWidth * 0.07);
+      const openW = Math.max(480, Math.round(totalW - (slides.length - 1) * closedW));
+      accordionEl.style.setProperty("--service-open-w", openW + "px");
+    }
+
+    function scheduleWidthSync() {
+      if (widthRaf === null) {
+        widthRaf = requestAnimationFrame(syncOpenPanelWidth);
+      }
+    }
+
+    syncOpenPanelWidth();
+
+    let resizeObs = null;
+    if ("ResizeObserver" in window) {
+      resizeObs = new ResizeObserver(scheduleWidthSync);
+      resizeObs.observe(accordionEl);
+    } else {
+      window.addEventListener("resize", scheduleWidthSync, { passive: true });
+    }
+
+    serviceCleanupFn = () => {
+      clearTimeout(hoverTimer);
+      if (widthRaf !== null) {
+        cancelAnimationFrame(widthRaf);
+        widthRaf = null;
+      }
+      if (resizeObs) resizeObs.disconnect();
+      else window.removeEventListener("resize", scheduleWidthSync);
+    };
 
     function openSlide(index) {
+      if (index === activeIndex || index < 0 || index >= slides.length) return;
+      activeIndex = index;
+      serviceSectionState.activeIndex = index;
+      serviceSectionState.entered = true;
+      accordionEl.classList.add("is-entered", "is-interactive");
       slides.forEach((slide, i) => {
         const active = i === index;
         slide.classList.toggle("is-open", active);
@@ -1836,12 +1929,14 @@
       });
     }
 
+    accordionEl._openSlide = openSlide;
+
     slides.forEach((slide, idx) => {
       slide.addEventListener("mouseenter", () => {
         if (window.innerWidth < 768) return;
         if (Date.now() < Number(accordionEl.dataset.hoverLockUntil || 0)) return;
         clearTimeout(hoverTimer);
-        hoverTimer = window.setTimeout(() => openSlide(idx), 80); // 80ms debounce
+        hoverTimer = window.setTimeout(() => openSlide(idx), 30);
       });
 
       slide.addEventListener("mouseleave", () => {
@@ -1850,6 +1945,7 @@
 
       slide.addEventListener("click", (e) => {
         if (e.target.closest("a, button.btn-enquire-service")) return;
+        clearTimeout(hoverTimer);
         openSlide(idx);
       });
 
@@ -3932,9 +4028,6 @@
       activeHash = raw;
     }
 
-    stopHomeEffects();
-    closeMobileMenu();
-
     const homeSectionAlias = {
       services: "section-services",
       pricing: "section-pricing",
@@ -3943,6 +4036,33 @@
     };
 
     const isHomeRoute = path === "/" || Boolean(homeSectionAlias[parts[0]]);
+    const alreadyOnMountedHome =
+      isHomeRoute &&
+      currentRoute === "home" &&
+      Boolean(document.getElementById("services-accordion"));
+
+    if (alreadyOnMountedHome) {
+      closeMobileMenu();
+      document.body.classList.toggle("is-home", true);
+      navEl.classList.toggle("is-solid", false);
+      if (restoreEntry && typeof restoreEntry.scrollY === "number") {
+        const y = restoreEntry.scrollY;
+        window.requestAnimationFrame(() => window.scrollTo(0, y));
+      } else if (parts[0] && homeSectionAlias[parts[0]]) {
+        const targetEl = document.getElementById(homeSectionAlias[parts[0]]);
+        if (targetEl) {
+          window.requestAnimationFrame(() => scrollToWithNavOffset(targetEl));
+        }
+      } else {
+        window.scrollTo({ top: 0, behavior: reducedMotionQuery.matches ? "auto" : "smooth" });
+      }
+      syncNavScrollState();
+      return;
+    }
+
+    stopHomeEffects();
+    closeMobileMenu();
+
     document.body.classList.toggle("is-home", isHomeRoute);
     navEl.classList.toggle("is-solid", !isHomeRoute);
 
@@ -4112,9 +4232,96 @@
   });
   finePointerQuery.addEventListener("change", updateMotionClasses);
 
+  function initRoyalCinemaBand() {
+    const band = document.getElementById("royal-cinema-band");
+    const scaler = document.getElementById("royal-cinema-scaler");
+    const video = document.getElementById("royal-mask-video");
+    if (!band || !scaler) return;
+
+    let isBandVisible = false;
+    let scrollRaf = null;
+
+    function syncRoyalVideoPlayback() {
+      if (!video) return;
+      if (reducedMotionQuery.matches) {
+        video.pause();
+        scaler.style.setProperty("--royal-scroll-scale", "1");
+        return;
+      }
+      video.muted = true;
+      video.playsInline = true;
+      if (isBandVisible) {
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch(() => {});
+        }
+      }
+    }
+
+    function updateRoyalScrollScale() {
+      scrollRaf = null;
+      if (reducedMotionQuery.matches) {
+        scaler.style.setProperty("--royal-scroll-scale", "1");
+        return;
+      }
+      const rect = band.getBoundingClientRect();
+      const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+      const totalTravel = vh + rect.height;
+      const progress = totalTravel > 0 ? clamp((vh - rect.top) / totalTravel, 0, 1) : 0;
+      const scale = 1.04 - progress * 0.14;
+      scaler.style.setProperty("--royal-scroll-scale", scale.toFixed(4));
+    }
+
+    function scheduleRoyalScale() {
+      if (scrollRaf === null) {
+        scrollRaf = requestAnimationFrame(updateRoyalScrollScale);
+      }
+    }
+
+    if ("IntersectionObserver" in window) {
+      if (!reducedMotionQuery.matches) {
+        band.classList.add("js-royal-reveal");
+      }
+      const io = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            isBandVisible = entry.isIntersecting;
+            if (entry.isIntersecting) {
+              band.classList.add("is-revealed");
+              syncRoyalVideoPlayback();
+              scheduleRoyalScale();
+            } else if (video && !video.paused) {
+              video.pause();
+            }
+          });
+        },
+        { threshold: 0.12 }
+      );
+      io.observe(band);
+    } else {
+      isBandVisible = true;
+      band.classList.add("is-revealed");
+      syncRoyalVideoPlayback();
+    }
+
+    window.addEventListener("scroll", scheduleRoyalScale, { passive: true });
+    window.addEventListener("resize", scheduleRoyalScale, { passive: true });
+    reducedMotionQuery.addEventListener("change", () => {
+      if (reducedMotionQuery.matches) {
+        band.classList.add("is-revealed");
+      }
+      syncRoyalVideoPlayback();
+      scheduleRoyalScale();
+    });
+
+    updateRoyalScrollScale();
+  }
+
   // ---- Boot ----
   updateMotionClasses();
   initCustomCursor();
   syncGlobalChrome();
+  preloadServiceImages();
+  initRoyalCinemaBand();
   resolveRoute();
 })();

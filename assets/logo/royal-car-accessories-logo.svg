@@ -17,14 +17,14 @@
       <stop offset="100%" stop-color="#08080A" />
     </linearGradient>
     <linearGradient id="orangeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#FF7A26" />
-      <stop offset="55%" stop-color="#E8681A" />
-      <stop offset="100%" stop-color="#CC5500" />
+      <stop offset="0%" stop-color="#E31E24" />
+      <stop offset="55%" stop-color="#D71920" />
+      <stop offset="100%" stop-color="#A80F17" />
     </linearGradient>
     <linearGradient id="dividerGrad" x1="0%" y1="0%" x2="0%" y2="100%">
       <stop offset="0%" stop-color="#BFC4C9" stop-opacity="0.7" />
-      <stop offset="55%" stop-color="#E8681A" stop-opacity="0.9" />
-      <stop offset="100%" stop-color="#CC5500" stop-opacity="0.3" />
+      <stop offset="55%" stop-color="#E31E24" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#D71920" stop-opacity="0.3" />
     </linearGradient>
   </defs>
 
@@ -34,7 +34,7 @@
           fill="url(#graphiteFill)" stroke="url(#silverFrame)" stroke-width="2" stroke-linejoin="miter" />
     <path d="M16.5 9.5 L92.5 9.5 L92.5 56.5 L82.5 66.5 L7.5 66.5 L7.5 19.5 Z"
           fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1" />
-    <!-- Top-left burnt-orange corner accent -->
+    <!-- Top-left royal red corner accent -->
     <path d="M4 18 L14 6 L32 6 L27 10.5 L16 10.5 L8.5 19.5 Z" fill="url(#orangeGrad)" />
 
     <!-- Geometric R -->
@@ -52,7 +52,7 @@
     <path fill="url(#silverText)"
           d="M71 22 L86 22 L86 27 L72.5 27 C71.8 27 71.5 27.3 71.5 28 L71.5 43 C71.5 43.7 71.8 44 72.5 44 L86 44 L86 49 L71 49 C67.5 49 66 47.2 66 44 L66 27 C66 23.8 67.5 22 71 22 Z" />
 
-    <!-- Burnt-orange speed bar -->
+    <!-- Royal red speed bar -->
     <path d="M15 56 L86 56 L82 60 L15 60 Z" fill="url(#orangeGrad)" />
   </g>
 
@@ -64,6 +64,6 @@
     <text x="120" y="38" font-size="27" font-weight="800" letter-spacing="4" fill="url(#silverText)">ROYAL</text>
     <rect x="120" y="44" width="46" height="2" fill="url(#orangeGrad)" />
     <rect x="170" y="44.5" width="134" height="1" fill="#BFC4C9" opacity="0.35" />
-    <text x="120" y="61" font-size="13" font-weight="700" letter-spacing="2.3" fill="#E8681A">CAR ACCESSORIES</text>
+    <text x="120" y="61" font-size="13" font-weight="700" letter-spacing="2.3" fill="#E31E24">CAR ACCESSORIES</text>
   </g>
 </svg>

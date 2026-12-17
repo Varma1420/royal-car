@@ -17,9 +17,9 @@
       <stop offset="100%" stop-color="#08080A" />
     </linearGradient>
     <linearGradient id="orangeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#FF7A26" />
-      <stop offset="55%" stop-color="#E8681A" />
-      <stop offset="100%" stop-color="#CC5500" />
+      <stop offset="0%" stop-color="#E31E24" />
+      <stop offset="55%" stop-color="#D71920" />
+      <stop offset="100%" stop-color="#A80F17" />
     </linearGradient>
   </defs>
 
@@ -42,6 +42,6 @@
   <path fill="url(#silverText)"
         d="M46.5 21 L55 21 L55 24.8 L47.6 24.8 C47.1 24.8 46.9 25 46.9 25.5 L46.9 36.5 C46.9 37 47.1 37.2 47.6 37.2 L55 37.2 L55 41 L46.5 41 C44 41 43 39.6 43 37.2 L43 24.8 C43 22.4 44 21 46.5 21 Z" />
 
-  <!-- Burnt-orange speed bar -->
+  <!-- Royal red speed bar -->
   <path d="M9 47 L55 47 L52 50.5 L9 50.5 Z" fill="url(#orangeGrad)" />
 </svg>
