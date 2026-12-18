@@ -10,7 +10,7 @@
   "use strict";
 
   const CFG = window.HUNTERZ_CONFIG;
-  const PRODUCTS = window.HUNTERZ_PRODUCTS;
+  const API = window.ROYAL_API;
   const STORE = window.HUNTERZ_STORE;
 
   const appEl = document.getElementById("app");
@@ -23,6 +23,15 @@
   const mobileMenuClose = document.getElementById("mobile-menu-close");
   const mobileMenuCartCount = document.getElementById("mobile-menu-cart-count");
   const mobileMenuAuthLink = document.getElementById("mobile-menu-auth-link");
+  const megaProductsItem = document.querySelector('.nav-mega-item[data-mega="products"]');
+  const megaSeatsItem = document.querySelector('.nav-mega-item[data-mega="seats"]');
+  const megaProductsList = document.getElementById("mega-products-list");
+  const megaMakesList = document.getElementById("mega-makes-list");
+  const megaModelsHead = document.getElementById("mega-models-head");
+  const megaModelsList = document.getElementById("mega-models-list");
+  const megaCollectionEl = document.getElementById("mega-collection");
+  const mobileProductsList = document.getElementById("m-products-list");
+  const mobileSeatsDrill = document.getElementById("m-seats-drill");
   const footerAuthLink = document.getElementById("footer-auth-link");
   const cartDrawer = document.getElementById("cart-drawer");
   const cartBackdrop = document.getElementById("cart-backdrop");
@@ -62,6 +71,7 @@
   let preloaderStarted = false;
   let preloaderFinished = false;
   let lastFocusBeforeDrawer = null;
+  let pendingHeroFinalJump = false;
 
   // Navigation history stack with per-entry scroll position snapshot
   const navHistoryStack = [];
@@ -75,7 +85,7 @@
     } else {
       activeHistoryIdx = window.history.state.hc;
     }
-  } catch {}
+  } catch { }
 
   // Frame caches
   let frameLoadedTick = 0;
@@ -103,7 +113,7 @@
         img.src = srv.image;
         const warm = () => {
           if (typeof img.decode === "function") {
-            img.decode().catch(() => {});
+            img.decode().catch(() => { });
           }
         };
         if (img.complete) warm();
@@ -732,9 +742,9 @@
 
         for (let c = 0; c < 3; c++) {
           const hRecon = (d[sLIdx + c] * (1 - spanU) + d[sRIdx + c] * spanU) * 0.6 +
-                         (d[eLIdx + c] * (1 - spanU) + d[eRIdx + c] * spanU) * 0.4;
+            (d[eLIdx + c] * (1 - spanU) + d[eRIdx + c] * spanU) * 0.4;
           const vRecon = (d[sTIdx + c] * (1 - spanV) + d[sBIdx + c] * spanV) * 0.6 +
-                         (d[eTIdx + c] * (1 - spanV) + d[eBIdx + c] * spanV) * 0.4;
+            (d[eTIdx + c] * (1 - spanV) + d[eBIdx + c] * spanV) * 0.4;
           const recon = hRecon * 0.5 + vRecon * 0.5;
           d[outIdx + c] = Math.round(d[outIdx + c] * (1 - alpha) + recon * alpha);
         }
@@ -981,10 +991,217 @@
   }
 
   // ---- Home Page Render ----
+  function getFeaturedProductsList() {
+    const all = STORE.getProducts();
+    const featured = all.filter((p) => p.featured);
+    return (featured.length > 0 ? featured : all).slice(0, 4);
+  }
+
+  function getRecommendedProductsList() {
+    const all = STORE.getProducts();
+    const featuredIds = new Set(getFeaturedProductsList().map((p) => p.id));
+    const pool = all.filter((p) => p && p.id && !featuredIds.has(p.id));
+    const recommended = pool.filter((p) => p.recommended);
+    return (recommended.length > 0 ? recommended : pool).slice(0, 4);
+  }
+
+  function resolveCategoryMeta(catKey) {
+    const raw = String(catKey || "").trim();
+    if (!raw || raw.toLowerCase() === "all") return null;
+    const lower = raw.toLowerCase();
+    const list = (CFG.navigation && CFG.navigation.productCategories) || [];
+    return (
+      list.find(
+        (c) =>
+          (c.label && c.label.toLowerCase() === lower) ||
+          (c.category && c.category.toLowerCase() === lower) ||
+          (c.query && c.query.toLowerCase() === lower)
+      ) || { label: raw, category: raw, query: raw, aliases: [lower] }
+    );
+  }
+
+  function productMatchesCategory(prod, catOrMeta) {
+    if (!prod || !catOrMeta) return false;
+    const meta = typeof catOrMeta === "string" ? resolveCategoryMeta(catOrMeta) : catOrMeta;
+    if (!meta) return false;
+    const prodCat = String(prod.category || "").trim().toLowerCase();
+    const targetCats = [meta.category, meta.label].filter(Boolean).map((s) => String(s).trim().toLowerCase());
+    if (prodCat && targetCats.includes(prodCat)) return true;
+
+    const hay = [prod.name, prod.category, prod.summary, prod.description].filter(Boolean).join(" ").toLowerCase();
+    const terms = Array.isArray(meta.aliases) && meta.aliases.length > 0 ? meta.aliases : [meta.query, meta.label];
+    return terms.some((term) => {
+      const t = String(term || "").trim().toLowerCase();
+      if (!t) return false;
+      if (t.length <= 4 && !t.includes(" ")) {
+        const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp("\\b" + escaped + "\\b", "i").test(hay);
+      }
+      return hay.includes(t);
+    });
+  }
+
+  function getHomeCategoryList() {
+    const all = STORE.getProducts();
+    const seen = new Set();
+    const cats = [];
+    for (const p of all) {
+      const c = String((p && p.category) || "").trim();
+      if (c && !seen.has(c)) {
+        seen.add(c);
+        cats.push(c);
+      }
+    }
+    return cats;
+  }
+
+  function renderHomeCategoryChipsHtml(activeCategory = "ALL") {
+    const cats = getHomeCategoryList();
+    if (!cats.length) return "";
+    const chips = ["ALL", ...cats];
+    return chips
+      .map((cat) => {
+        const isActive = cat === activeCategory;
+        const label = cat === "ALL" ? "All Featured" : cat;
+        return `<button type="button" class="racex-cat-chip ${isActive ? "is-active" : ""}" data-home-cat="${escapeHtml(cat)}">${escapeHtml(label)}</button>`;
+      })
+      .join("");
+  }
+
+  function getHomeCategoryProducts(activeCategory = "ALL") {
+    if (!activeCategory || activeCategory === "ALL") {
+      return getFeaturedProductsList();
+    }
+    return STORE.getProducts().filter((p) => productMatchesCategory(p, activeCategory)).slice(0, 8);
+  }
+
+  function getAdditionalCatalogueEntries() {
+    const all = STORE.getProducts();
+    const featuredIds = new Set(getFeaturedProductsList().map((p) => p.id));
+    const recommendedIds = new Set(getRecommendedProductsList().map((p) => p.id));
+    const dropdownCats = (CFG.navigation && CFG.navigation.productCategories) || [];
+    const remaining = all.filter((p) => p && p.id && !featuredIds.has(p.id) && !recommendedIds.has(p.id));
+
+    // Prioritize remaining products matching the 8 store categories, then all other remaining SKUs without duplicating
+    const ordered = [];
+    const usedIds = new Set();
+
+    dropdownCats.forEach((cat) => {
+      remaining.forEach((p) => {
+        if (!usedIds.has(p.id) && productMatchesCategory(p, cat)) {
+          ordered.push({ type: "product", product: p, catMeta: cat });
+          usedIds.add(p.id);
+        }
+      });
+    });
+
+    remaining.forEach((p) => {
+      if (!usedIds.has(p.id)) {
+        ordered.push({ type: "product", product: p, catMeta: null });
+        usedIds.add(p.id);
+      }
+    });
+
+    // Include any core dropdown category that has zero SKUs published anywhere in STORE as clearly unavailable (no fake prices/IDs)
+    dropdownCats.forEach((cat) => {
+      const hasAnyInCatalogue = all.some((p) => productMatchesCategory(p, cat));
+      if (!hasAnyInCatalogue) {
+        ordered.push({ type: "unavailable", catMeta: cat });
+      }
+    });
+
+    return ordered;
+  }
+
+  function renderAdditionalCatalogueRowsHtml(entries) {
+    if (!STORE.isProductsLoaded() && STORE.getProducts().length === 0) {
+      return `<div class="inline-banner">LOADING ADDITIONAL PRODUCTS FROM STUDIO CATALOGUE...</div>`;
+    }
+    if (!entries.length) {
+      return `<div class="inline-banner">ALL PUBLISHED ACCESSORIES ARE FEATURED BELOW. VISIT THE <a href="#/shop" class="cat-inline-link">FULL SHOP</a>.</div>`;
+    }
+    return entries
+      .map((entry, idx) => {
+        const numStr = String(idx + 1).padStart(2, "0");
+        if (entry.type === "unavailable") {
+          const cat = entry.catMeta;
+          return `
+            <div class="cat-row is-unavailable">
+              <span class="num-badge">${numStr}</span>
+              <a href="#/shop?q=${encodeURIComponent(cat.query)}" class="cat-row-thumb cat-row-thumb-icon" aria-label="${escapeHtml(cat.label)}">
+                ${productCategoryIconSvg(cat.icon)}
+              </a>
+              <div class="cat-row-head">
+                <span class="cat-row-cat">${escapeHtml(cat.label.toUpperCase())}</span>
+                <a href="#/shop?q=${encodeURIComponent(cat.query)}" class="cat-row-title">${escapeHtml(cat.label)}</a>
+              </div>
+              <p class="cat-row-desc">Part of the RACEX studio range. Live stock is currently unavailable online.</p>
+              <div class="cat-row-price-col">
+                <span class="cat-price-unavail">UNAVAILABLE ONLINE</span>
+              </div>
+              <div class="cat-row-cta-col">
+                <button type="button" class="cat-add-btn is-unavailable" disabled aria-disabled="true">UNAVAILABLE</button>
+              </div>
+            </div>
+          `;
+        }
+
+        const p = entry.product;
+        const outOfStock = Number(p.stock) <= 0;
+        const productKey = p.slug || p.id;
+        const imgSrc = p.image || "";
+        const fallbackFile = imgSrc ? imgSrc.split("/").pop() : p.slug;
+        const desc = p.summary || p.description || "";
+        const shortDesc = desc.length > 130 ? desc.slice(0, 127).trimEnd() + "..." : desc;
+
+        return `
+          <div id="catalogue-item-${escapeHtml(p.id)}" class="cat-row ${outOfStock ? "is-unavailable" : ""}">
+            <span class="num-badge">${numStr}</span>
+            <a href="#/product/${escapeHtml(productKey)}" class="cat-row-thumb" data-cursor="VIEW" aria-label="${escapeHtml(p.name)}">
+              ${mediaSlotHtml({
+          src: imgSrc,
+          alt: p.name,
+          fallbackName: fallbackFile,
+          lazy: true
+        })}
+            </a>
+            <div class="cat-row-head">
+              <span class="cat-row-cat">${escapeHtml(p.category || p.brand || "ACCESSORY")}</span>
+              <a href="#/product/${escapeHtml(productKey)}" class="cat-row-title" data-cursor="VIEW">${escapeHtml(p.name)}</a>
+            </div>
+            <p class="cat-row-desc">${escapeHtml(shortDesc || "Genuine RACEX automotive accessory from our Vijayawada studio catalogue.")}</p>
+            <div class="cat-row-price-col">
+              <span class="cat-price-val">${STORE.formatINR(p.pricePaise)}</span>
+              ${p.mrpPaise > p.pricePaise ? `<span class="cat-price-mrp">${STORE.formatINR(p.mrpPaise)}</span>` : ""}
+            </div>
+            <div class="cat-row-cta-col">
+              ${outOfStock
+            ? `<button type="button" class="cat-add-btn is-unavailable" disabled aria-disabled="true">OUT OF STOCK</button>`
+            : `<button type="button"
+                             class="cat-add-btn btn-quick-add"
+                             data-product-id="${escapeHtml(p.id)}"
+                             data-no-drawer="true"
+                             data-cursor="BOOK">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="9" cy="20" r="1.5" />
+                        <circle cx="18" cy="20" r="1.5" />
+                        <path d="M2.5 4h2.8l2.2 11h11.3l2.2-8H6.1" />
+                      </svg>
+                      <span>ADD TO CART</span>
+                    </button>`
+          }
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
   function renderHome() {
     const featuredServices = CFG.services.filter((s) => s.featured);
-    const moreServices = CFG.services.filter((s) => !s.featured);
-    const featuredProducts = PRODUCTS.filter((p) => p.featured).slice(0, 4);
+    const featuredProducts = getFeaturedProductsList();
+    const recommendedProducts = getRecommendedProductsList();
+    const additionalCatalogue = getAdditionalCatalogueEntries();
     const statementWords = "We enhance the way you experience your car".split(" ");
     const dismantleParts = [
       {
@@ -1072,11 +1289,10 @@
       <!-- SECTION 1 — HERO (Pinned 600vh) -->
       <section id="section-hero" class="pinned-wrapper" style="height: ${CFG.sections.heroHeightVh}vh;" aria-label="ROYAL CAR ACCESSORIES Hero Showcase">
         <div class="sticky-stage">
-          ${
-            isReduced
-              ? `<div class="rm-gallery" id="rm-hero-gallery"></div>`
-              : `<canvas id="hero-canvas" class="scrub-canvas"></canvas>`
-          }
+          ${isReduced
+        ? `<div class="rm-gallery" id="rm-hero-gallery"></div>`
+        : `<canvas id="hero-canvas" class="scrub-canvas"></canvas>`
+      }
           <div id="hero-curtain" class="hero-fade-curtain" aria-hidden="true"></div>
 
           <div class="hero-chapters">
@@ -1140,21 +1356,71 @@
             </div>
           </div>
 
-          <!-- Persistent continuous service ticker visible from frame 1 through final frame -->
+          <!-- Persistent continuous black/gold/red category bar visible from frame 1 through final frame -->
           <div class="hero-marquee hero-persistent-marquee" role="region" aria-label="Featured service categories">
-            <div class="hero-marquee-track">
-              ${[0, 1]
-                .map(
-                  (dupIdx) => `
-                <div class="hero-marquee-group" ${dupIdx === 1 ? 'aria-hidden="true"' : ""}>
-                  <button type="button" class="marquee-cat-btn" data-marquee-cat="ppf" ${dupIdx === 1 ? 'tabindex="-1"' : ""}>PPF</button>
-                  <button type="button" class="marquee-cat-btn" data-marquee-cat="ceramic" ${dupIdx === 1 ? 'tabindex="-1"' : ""}>CERAMIC</button>
-                  <button type="button" class="marquee-cat-btn" data-marquee-cat="4x4" ${dupIdx === 1 ? 'tabindex="-1"' : ""}>4X4</button>
-                  <button type="button" class="marquee-cat-btn" data-marquee-cat="audio" ${dupIdx === 1 ? 'tabindex="-1"' : ""}>AUDIO</button>
-                  <button type="button" class="marquee-cat-btn" data-marquee-cat="wheels" ${dupIdx === 1 ? 'tabindex="-1"' : ""}>WHEELS</button>
-                </div>`
-                )
-                .join("")}
+            <svg width="0" height="0" style="position:absolute; pointer-events:none;" aria-hidden="true">
+              <defs>
+                <linearGradient id="marqueeGoldGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stop-color="#FFF0A6" />
+                  <stop offset="52%" stop-color="#D4AF37" />
+                  <stop offset="100%" stop-color="#A87916" />
+                </linearGradient>
+              </defs>
+            </svg>
+            <div class="hero-marquee-rail hero-marquee-rail-top" aria-hidden="true"></div>
+            <div class="hero-marquee-rail hero-marquee-rail-bottom" aria-hidden="true"></div>
+            <span class="hero-marquee-endcap hero-marquee-endcap-left" aria-hidden="true"></span>
+            <span class="hero-marquee-endcap hero-marquee-endcap-right" aria-hidden="true"></span>
+            <div class="hero-marquee-viewport">
+              <div class="hero-marquee-track">
+                ${[0, 1]
+        .map((dupIdx) => {
+          const cats = [
+            {
+              key: "wheels",
+              label: "WHEELS",
+              icon: `<svg class="marquee-cat-icon" viewBox="0 0 24 24" fill="none" stroke="url(#marqueeGoldGrad)" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2.2" /><path d="M12 3v6.8M20.5 9.2l-6.4 2.1M17.3 19.3l-4-5.5M6.7 19.3l4-5.5M3.5 9.2l6.4 2.1" /></svg>`
+            },
+            {
+              key: "ppf",
+              label: "PPF",
+              icon: `<svg class="marquee-cat-icon" viewBox="0 0 24 24" fill="none" stroke="url(#marqueeGoldGrad)" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" fill="url(#marqueeGoldGrad)" fill-opacity="0.16" /><path d="m3 12 9 4.5 9-4.5" /><path d="m3 16.5 9 4.5 9-4.5" /></svg>`
+            },
+            {
+              key: "ceramic",
+              label: "CERAMIC",
+              icon: `<svg class="marquee-cat-icon" viewBox="0 0 24 24" fill="none" stroke="url(#marqueeGoldGrad)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6.2V12c0 4.8 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.7 7.5-9.5V6.2L12 3Z" /><path d="m8.8 12.2 2.2 2.2 4.3-4.3" /></svg>`
+            },
+            {
+              key: "4x4",
+              label: "4X4",
+              icon: `<svg class="marquee-cat-icon" viewBox="0 0 24 24" fill="none" stroke="url(#marqueeGoldGrad)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2.5 17.5 5.2-8.2 3.8 5.2 4.3-7.5 5.7 10.5H2.5Z" /><path d="M6.4 13.5h3.1M14.3 13l3.1 1" /></svg>`
+            },
+            {
+              key: "audio",
+              label: "AUDIO",
+              icon: `<svg class="marquee-cat-icon" viewBox="0 0 24 24" fill="none" stroke="url(#marqueeGoldGrad)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 9.5v5h3.8l4.7 3.8V5.7L7.3 9.5H3.5Z" /><path d="M15.2 8.8a4.6 4.6 0 0 1 0 6.4M17.8 6.5a8 8 0 0 1 0 11M20.3 4.5a11 11 0 0 1 0 15" /></svg>`
+            },
+            {
+              key: "mats",
+              label: "MATS",
+              icon: `<svg class="marquee-cat-icon" viewBox="0 0 24 24" fill="none" stroke="url(#marqueeGoldGrad)" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 4h7.5a2 2 0 0 1 2 2v12.5a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V11.5L7.5 4Z" /><path d="M8.5 8.5h5M8 12h6M7.5 15.5h6.5" /></svg>`
+            }
+          ];
+          const cycleHtml = cats
+            .map(
+              (c) => `
+                        <button type="button" class="marquee-cat-btn" data-marquee-cat="${c.key}" ${dupIdx === 1 ? 'tabindex="-1"' : ""}>
+                          ${c.icon}
+                          <span class="marquee-cat-label">${c.label}</span>
+                        </button>
+                        <span class="marquee-sep" aria-hidden="true"></span>`
+            )
+            .join("");
+          return `<div class="hero-marquee-group" ${dupIdx === 1 ? 'aria-hidden="true"' : ""}>${cycleHtml}${cycleHtml}</div>`;
+        })
+        .join("")}
+              </div>
             </div>
           </div>
 
@@ -1190,11 +1456,11 @@
 
           <p id="statement-headline" class="statement-headline">
             ${statementWords
-              .map(
-                (w, wIdx) =>
-                  `<span class="statement-word" style="--w-idx: ${wIdx};">${escapeHtml(w)}</span>`
-              )
-              .join(" ")}
+        .map(
+          (w, wIdx) =>
+            `<span class="statement-word" style="--w-idx: ${wIdx};">${escapeHtml(w)}</span>`
+        )
+        .join(" ")}
           </p>
 
           <p id="statement-subcopy" class="body-copy statement-subcopy">
@@ -1221,11 +1487,10 @@
       <!-- SECTION 3 — ALLOY WHEELS & TYRES EXPLODED ENGINEERING VIEW -->
       <section id="section-dismantle" class="pinned-wrapper" style="height: ${CFG.sections.dismantleHeightVh}vh;" aria-label="Alloy Wheels and Tyres Breakdown">
         <div class="sticky-stage">
-          ${
-            isReduced
-              ? `<div class="rm-gallery" id="rm-dismantle-gallery"></div>`
-              : `<canvas id="dismantle-canvas" class="scrub-canvas"></canvas>`
-          }
+          ${isReduced
+        ? `<div class="rm-gallery" id="rm-dismantle-gallery"></div>`
+        : `<canvas id="dismantle-canvas" class="scrub-canvas"></canvas>`
+      }
 
           <div class="dismantle-header">
             <span class="mono-label orange">ALLOY WHEELS &amp; TYRES</span>
@@ -1237,21 +1502,21 @@
           <div id="dismantle-callouts" class="dismantle-callouts-layer">
             <svg id="dismantle-svg" class="dismantle-svg" aria-hidden="true">
               ${dismantleParts
-                .map(
-                  (c, idx) => `
+        .map(
+          (c, idx) => `
                   <polyline class="callout-line" data-callout-idx="${idx}" data-part-id="${c.id}"
                         data-dot-x="${c.dotX}" data-dot-y="${c.dotY}" data-edge="${c.edge}"
                         points="0,0 0,0"
                         pathLength="100"
                         style="opacity: ${isReduced ? 1 : 0};" />`
-                )
-                .join("")}
+        )
+        .join("")}
             </svg>
 
             <div class="dismantle-wheel-box" aria-hidden="true">
               ${dismantleParts
-                .map(
-                  (c, idx) => `
+        .map(
+          (c, idx) => `
                   <button type="button"
                           class="callout-dot-btn ${isReduced ? "is-visible" : ""}"
                           data-callout-idx="${idx}"
@@ -1260,14 +1525,14 @@
                           style="left: ${c.dotX}%; top: ${c.dotY}%; pointer-events: auto;">
                     <span class="callout-dot"></span>
                   </button>`
-                )
-                .join("")}
+        )
+        .join("")}
             </div>
 
             <div class="dismantle-cards-grid">
               ${dismantleParts
-                .map(
-                  (c, idx) => `
+        .map(
+          (c, idx) => `
                   <button type="button"
                           class="callout-item callout-card-btn ${c.posClass} ${isReduced ? "is-visible" : ""}"
                           data-callout-idx="${idx}"
@@ -1283,8 +1548,8 @@
                       <span class="callout-desc">${c.desc}</span>
                     </span>
                   </button>`
-                )
-                .join("")}
+        )
+        .join("")}
             </div>
 
             <div id="dismantle-alignment-pill" class="dismantle-alignment-pill ${isReduced ? "is-visible" : ""}">
@@ -1315,9 +1580,9 @@
         <!-- Part 1: 8 Featured Services Hover Accordion -->
         <div id="services-accordion" class="services-accordion${serviceSectionState.entered ? " is-entered is-interactive" : ""}" role="region" aria-label="Featured studio services">
           ${featuredServices
-            .map((srv, idx) => {
-              const isOpen = idx === serviceSectionState.activeIndex;
-              return `
+        .map((srv, idx) => {
+          const isOpen = idx === serviceSectionState.activeIndex;
+          return `
               <div id="service-${escapeHtml(srv.id)}" class="service-slide ${isOpen ? "is-open" : ""}"
                    data-index="${idx}"
                    data-service-name="${escapeHtml(srv.name)}"
@@ -1327,11 +1592,11 @@
                    aria-label="${escapeHtml(srv.num + " " + srv.name)}">
                 <div class="service-slide-media">
                   ${mediaSlotHtml({
-                    src: srv.image,
-                    alt: srv.alt,
-                    fallbackName: srv.name,
-                    lazy: false
-                  })}
+            src: srv.image,
+            alt: srv.alt,
+            fallbackName: srv.name,
+            lazy: false
+          })}
                 </div>
 
                 <div class="service-slide-closed-ui">
@@ -1363,39 +1628,27 @@
                     </div>
                     <div class="service-open-actions service-open-line" data-stagger="3">
                       <button type="button" class="btn btn-primary btn-enquire-service" data-service="${escapeHtml(srv.name)}" data-cursor="ENQUIRE">Enquire &rarr;</button>
-                      ${
-                        srv.shopLink
-                          ? `<a href="${escapeHtml(srv.shopLink)}" class="text-link-orange" data-cursor="VIEW">${escapeHtml(srv.shopLinkLabel)}</a>`
-                          : ""
-                      }
+                      ${srv.shopLink
+              ? `<a href="${escapeHtml(srv.shopLink)}" class="text-link-orange" data-cursor="VIEW">${escapeHtml(srv.shopLinkLabel)}</a>`
+              : ""
+            }
                     </div>
                   </div>
                 </div>
               </div>
             `;
-            })
-            .join("")}
+        })
+        .join("")}
         </div>
 
-        <!-- Part 2: "And more" (Services 09-13) -->
-        <div class="container services-more">
+        <!-- Part 2: "And more" — Additional Product Catalogue -->
+        <div id="section-and-more" class="container services-more">
           <div class="services-more-head">
-            <span class="mono-label orange">AND MORE</span>
+            <span class="mono-label gold">AND MORE</span>
+            <h3 class="display-store services-more-title">Additional <span class="accent-word">Catalogue</span></h3>
           </div>
-          <div class="hairline-list">
-            ${moreServices
-              .map(
-                (srv) => `
-              <div id="service-${escapeHtml(srv.id)}" class="hairline-row">
-                <span class="num-badge">${escapeHtml(srv.num)}</span>
-                <span class="hairline-row-title">${escapeHtml(srv.name)}</span>
-                <span class="hairline-row-desc">${escapeHtml(srv.description)}</span>
-                <span class="hairline-row-price">${escapeHtml(srv.startingFrom)}</span>
-                <button type="button" class="text-link-orange hairline-row-cta btn-enquire-service" data-service="${escapeHtml(srv.name)}" data-cursor="ENQUIRE">Enquire &rarr;</button>
-              </div>
-            `
-              )
-              .join("")}
+          <div id="andmore-catalogue-list" class="catalogue-list">
+            ${renderAdditionalCatalogueRowsHtml(additionalCatalogue)}
           </div>
         </div>
       </section>
@@ -1422,14 +1675,14 @@
               </thead>
               <tbody>
                 ${CFG.pricing
-                  .map((row, idx) => {
-                    const pillCls = (val) => {
-                      const low = String(val || "").toLowerCase();
-                      if (low === "on enquiry") return "gloss-pill is-enquiry";
-                      if (low === "not applicable") return "gloss-pill is-na";
-                      return "gloss-pill";
-                    };
-                    return `
+        .map((row, idx) => {
+          const pillCls = (val) => {
+            const low = String(val || "").toLowerCase();
+            if (low === "on enquiry") return "gloss-pill is-enquiry";
+            if (low === "not applicable") return "gloss-pill is-na";
+            return "gloss-pill";
+          };
+          return `
                   <tr>
                     <td class="col-num">${String(idx + 1).padStart(2, "0")}</td>
                     <td class="col-service">${escapeHtml(row.service)}</td>
@@ -1437,8 +1690,8 @@
                     <td class="price-cell col-price" data-label="SUV / Pickup"><span class="${pillCls(row.suvPickup)}">${escapeHtml(row.suvPickup)}</span></td>
                   </tr>
                 `;
-                  })
-                  .join("")}
+        })
+        .join("")}
               </tbody>
             </table>
           </div>
@@ -1447,22 +1700,55 @@
         </div>
       </section>
 
-      <!-- SECTION 6 — FEATURED ACCESSORIES TEASER -->
-      <section id="section-featured-shop" class="teaser-section section-pad" aria-label="Featured Car Accessories">
+      <!-- SECTION 6 — CURATED ACCESSORIES SHOWCASE -->
+      <section id="section-featured-shop" class="teaser-section racex-showcase section-pad" aria-label="Curated Car Accessories">
         <div class="container">
-          <div class="section-header">
-            <span class="mono-label orange">SHOP</span>
-            <h2 class="display-store reveal-headline">
-              <span class="line-mask"><span class="line-inner"><span class="accent-word">Accessories</span>, delivered</span></span>
-            </h2>
+          <div class="racex-showcase-head">
+            <div class="section-header" style="margin-bottom: 0;">
+              <span class="mono-label racex-kicker-gold">RACEX CATALOGUE · CURATED ACCESSORIES</span>
+              <h2 class="display-store reveal-headline">
+                <span class="line-mask"><span class="line-inner"><span class="accent-word">Accessories</span>, delivered</span></span>
+              </h2>
+            </div>
+            <a href="#/shop" class="btn racex-btn-viewall" data-cursor="VIEW">View All Products &rarr;</a>
           </div>
 
-          <div class="product-grid">
-            ${featuredProducts.map((p) => renderProductCardHtml(p)).join("")}
+          <div class="racex-cat-bar" aria-label="Shop by Category">
+            <span class="mono-label racex-cat-label">SHOP BY CATEGORY</span>
+            <div id="home-category-chips" class="racex-cat-chips">
+              ${STORE.isProductsLoaded() ? renderHomeCategoryChipsHtml("ALL") : ""}
+            </div>
+          </div>
+
+          <div class="racex-subhead-row">
+            <span class="mono-label racex-subhead-kicker" id="home-featured-heading">FEATURED ACCESSORIES</span>
+            <span class="mono-label racex-subhead-meta" id="home-featured-count">${featuredProducts.length > 0 ? featuredProducts.length + " CURATED PICKS" : ""}</span>
+          </div>
+
+          <div id="home-featured-grid" class="product-grid racex-product-grid">
+            ${STORE.isProductsLoaded()
+        ? featuredProducts.length > 0
+          ? featuredProducts.map((p) => renderProductCardHtml(p)).join("")
+          : `<div class="inline-banner">NO FEATURED ACCESSORIES PUBLISHED YET.</div>`
+        : `<div class="inline-banner">LOADING ACCESSORIES FROM STUDIO CATALOGUE...</div>`
+      }
+          </div>
+
+          <div id="home-recommended-wrap" class="racex-recommended-wrap">
+            <div class="racex-subhead-row">
+              <span class="mono-label racex-subhead-kicker">RECOMMENDED PRODUCTS</span>
+              <span class="mono-label racex-subhead-meta">TOP STUDIO UPGRADES</span>
+            </div>
+            <div id="home-recommended-grid" class="product-grid racex-product-grid">
+              ${STORE.isProductsLoaded()
+        ? recommendedProducts.map((p) => renderProductCardHtml(p)).join("")
+        : `<div class="inline-banner">LOADING RECOMMENDED PRODUCTS...</div>`
+      }
+            </div>
           </div>
 
           <div class="teaser-footer">
-            <a href="#/shop" class="btn btn-primary" data-cursor="VIEW">Shop all accessories</a>
+            <a href="#/shop" class="btn btn-primary" data-cursor="VIEW">View All Products</a>
           </div>
         </div>
       </section>
@@ -1493,16 +1779,15 @@
                     <a href="${escapeHtml(whatsappUrl("Hi ROYAL CAR ACCESSORIES, I'd like to discuss an upgrade."))}" target="_blank" rel="noopener noreferrer" data-cursor="BOOK">Chat With Us</a>
                   </span>
                 </div>
-                ${
-                  CFG.contact.email
-                    ? `<div class="visit-contact-row">
+                ${CFG.contact.email
+        ? `<div class="visit-contact-row">
                   <span class="mono-label orange">EMAIL</span>
                   <span class="visit-contact-val">
                     <a href="mailto:${escapeHtml(CFG.contact.email)}" data-cursor="VIEW">${escapeHtml(CFG.contact.email)}</a>
                   </span>
                 </div>`
-                    : ""
-                }
+        : ""
+      }
                 <div class="visit-contact-row">
                   <span class="mono-label orange">VISIT US</span>
                   <span class="visit-contact-val">${escapeHtml(CFG.contact.address)}</span>
@@ -1521,20 +1806,19 @@
               <div class="shopfront-wrap">
                 <div class="bracket-frame">
                   <div class="bracket-inner shopfront-media">
-                    ${
-                      CFG.images.shopfront
-                        ? mediaSlotHtml({
-                            src: CFG.images.shopfront,
-                            alt: "ROYAL CAR ACCESSORIES shopfront — Governerpet, Vijayawada",
-                            fallbackName: "royal-shopfront.jpg",
-                            lazy: true
-                          })
-                        : `<div class="shopfront-placeholder" role="img" aria-label="ROYAL CAR ACCESSORIES studio — Governerpet, Vijayawada">
+                    ${CFG.images.shopfront
+        ? mediaSlotHtml({
+          src: CFG.images.shopfront,
+          alt: "ROYAL CAR ACCESSORIES shopfront — Governerpet, Vijayawada",
+          fallbackName: "royal-shopfront.jpg",
+          lazy: true
+        })
+        : `<div class="shopfront-placeholder" role="img" aria-label="ROYAL CAR ACCESSORIES studio — Governerpet, Vijayawada">
                              <span class="mono-label orange">AUTOMOTIVE CUSTOMIZATION STUDIO</span>
                              <span class="shopfront-placeholder-title">ROYAL CAR ACCESSORIES</span>
                              <span class="mono-label">GOVERNERPET · VIJAYAWADA</span>
                            </div>`
-                    }
+      }
                   </div>
                 </div>
                 <span class="mono-label shopfront-caption">VIJAYAWADA</span>
@@ -1569,8 +1853,8 @@
                   <label for="enq-service" class="field-label">Service needed</label>
                   <select id="enq-service" name="service" class="select">
                     ${CFG.services
-                      .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.num + " — " + s.name)}</option>`)
-                      .join("")}
+        .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.num + " — " + s.name)}</option>`)
+        .join("")}
                   </select>
                 </div>
 
@@ -1691,14 +1975,15 @@
     document.querySelectorAll("[data-marquee-cat]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const cat = btn.getAttribute("data-marquee-cat");
+        if (cat === "mats") {
+          window.location.hash = "#/shop?q=Mat";
+          return;
+        }
         const slideMap = { ppf: 0, ceramic: 1, wheels: 2, "4x4": 3 };
         if (cat === "audio") {
-          const audioRow = document.getElementById("service-audio");
-          scrollToWithNavOffset(audioRow || document.getElementById("section-services"));
-          if (audioRow) {
-            audioRow.classList.add("is-target-highlight");
-            window.setTimeout(() => audioRow.classList.remove("is-target-highlight"), 1400);
-          }
+          const audioTarget =
+            document.getElementById("section-and-more") || document.getElementById("section-services");
+          scrollToWithNavOffset(audioTarget);
           return;
         }
         const idx = slideMap[cat];
@@ -1788,10 +2073,10 @@
       });
     });
 
-    // 4. WhatsApp Enquiry Form
+    // 4. Studio Enquiry Form (persisted via backend API + WhatsApp hand-off)
     const enqForm = document.getElementById("home-enquiry-form");
     if (enqForm) {
-      enqForm.addEventListener("submit", (e) => {
+      enqForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const nameEl = document.getElementById("enq-name");
         const phoneEl = document.getElementById("enq-phone");
@@ -1799,6 +2084,7 @@
         const srvEl = document.getElementById("enq-service");
         const msgEl = document.getElementById("enq-msg");
         const fbEl = document.getElementById("enq-feedback");
+        const submitBtn = enqForm.querySelector('button[type="submit"]');
 
         const errName = document.getElementById("err-enq-name");
         const errPhone = document.getElementById("err-enq-phone");
@@ -1812,8 +2098,8 @@
         vehEl.classList.remove("is-invalid");
 
         let firstInvalid = null;
-        if (!nameEl.value.trim()) {
-          errName.textContent = "PLEASE ENTER YOUR NAME";
+        if (nameEl.value.trim().length < 2) {
+          errName.textContent = "PLEASE ENTER YOUR NAME (MIN 2 CHARACTERS)";
           nameEl.classList.add("is-invalid");
           firstInvalid = firstInvalid || nameEl;
         }
@@ -1834,22 +2120,127 @@
         }
 
         const cleanPhone = STORE.normalizeMobile(phoneEl.value);
-        const waText =
-          "Hi ROYAL CAR ACCESSORIES,\n" +
-          "Name: " + nameEl.value.trim() + "\n" +
-          "Phone: +91 " + cleanPhone + "\n" +
-          "Vehicle: " + vehEl.value.trim() + "\n" +
-          "Service: " + srvEl.value +
-          (msgEl.value.trim() ? "\nNotes: " + msgEl.value.trim() : "");
+        const origLabel = submitBtn ? submitBtn.textContent : "Send Enquiry";
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Sending...";
+        }
+        fbEl.innerHTML = `<div class="inline-banner is-orange">SAVING ENQUIRY...</div>`;
 
-        const url = whatsappUrl(waText);
-        window.open(url, "_blank", "noopener,noreferrer");
-        fbEl.innerHTML = `<div class="inline-banner is-ok">ENQUIRY PREPARED — WHATSAPP OPENED FOR ${escapeHtml(srvEl.value.toUpperCase())}.</div>`;
+        try {
+          const saved = await STORE.submitEnquiry({
+            name: nameEl.value.trim(),
+            phone: "+91 " + cleanPhone,
+            vehicle: vehEl.value.trim(),
+            service: srvEl.value,
+            ...(msgEl.value.trim() ? { requirement: msgEl.value.trim() } : {}),
+            source: window.location.hash || "#/"
+          });
+
+          const waText =
+            "Hi ROYAL CAR ACCESSORIES,\n" +
+            "Name: " + nameEl.value.trim() + "\n" +
+            "Phone: +91 " + cleanPhone + "\n" +
+            "Vehicle: " + vehEl.value.trim() + "\n" +
+            "Service: " + srvEl.value +
+            (msgEl.value.trim() ? "\nNotes: " + msgEl.value.trim() : "");
+
+          const url = whatsappUrl(waText);
+          window.open(url, "_blank", "noopener,noreferrer");
+          fbEl.innerHTML = `<div class="inline-banner is-ok">ENQUIRY SAVED (REF ${escapeHtml(saved && saved.id ? saved.id.slice(0, 8).toUpperCase() : "OK")}) — WHATSAPP OPENED FOR ${escapeHtml(srvEl.value.toUpperCase())}.</div>`;
+          enqForm.reset();
+        } catch (err) {
+          fbEl.innerHTML = `<div class="inline-banner is-error">${escapeHtml((err && err.message) || "COULD NOT SUBMIT ENQUIRY. PLEASE TRY AGAIN.")}</div>`;
+        } finally {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = origLabel;
+          }
+        }
       });
     }
 
-    // 5. Bind landing page featured product quick-add buttons using shared cart logic
-    bindQuickAddButtons(appEl);
+    // 5. Hydrate & bind landing page featured + recommended + category filter + additional products
+    const renderHomeShowcaseContent = (activeCat = "ALL") => {
+      const catChipsEl = document.getElementById("home-category-chips");
+      if (catChipsEl) {
+        catChipsEl.innerHTML = renderHomeCategoryChipsHtml(activeCat);
+        catChipsEl.querySelectorAll("[data-home-cat]").forEach((chip) => {
+          chip.addEventListener("click", () => {
+            const selected = chip.getAttribute("data-home-cat") || "ALL";
+            renderHomeShowcaseContent(selected);
+          });
+        });
+      }
+
+      const grid = document.getElementById("home-featured-grid");
+      const headingEl = document.getElementById("home-featured-heading");
+      const countEl = document.getElementById("home-featured-count");
+      if (grid) {
+        const list = getHomeCategoryProducts(activeCat);
+        if (headingEl) {
+          headingEl.textContent = activeCat === "ALL" ? "FEATURED ACCESSORIES" : activeCat.toUpperCase();
+        }
+        if (countEl) {
+          countEl.textContent = `${list.length} ${list.length === 1 ? "ITEM" : "ITEMS"}`;
+        }
+        grid.innerHTML =
+          list.length > 0
+            ? list.map((p) => renderProductCardHtml(p)).join("")
+            : `<div class="inline-banner">NO ACCESSORIES FOUND IN THIS CATEGORY.</div>`;
+        bindQuickAddButtons(grid);
+      }
+
+      const recGrid = document.getElementById("home-recommended-grid");
+      if (recGrid) {
+        const recList = getRecommendedProductsList();
+        recGrid.innerHTML =
+          recList.length > 0
+            ? recList.map((p) => renderProductCardHtml(p)).join("")
+            : `<div class="inline-banner">NO RECOMMENDED PRODUCTS YET.</div>`;
+        bindQuickAddButtons(recGrid);
+      }
+
+      const moreEl = document.getElementById("andmore-catalogue-list");
+      if (moreEl) {
+        moreEl.innerHTML = renderAdditionalCatalogueRowsHtml(getAdditionalCatalogueEntries());
+        bindQuickAddButtons(moreEl);
+      }
+      updateCartBadges();
+    };
+
+    const homeFeaturedGrid = document.getElementById("home-featured-grid");
+    const homeRecGrid = document.getElementById("home-recommended-grid");
+    const moreCatalogueEl = document.getElementById("andmore-catalogue-list");
+    if (STORE.isProductsLoaded()) {
+      renderHomeShowcaseContent("ALL");
+      bindQuickAddButtons(appEl);
+    } else if (homeFeaturedGrid || homeRecGrid || moreCatalogueEl) {
+      STORE.ensureProducts()
+        .then(() => {
+          if (currentRoute !== "home") return;
+          renderHomeShowcaseContent("ALL");
+        })
+        .catch((err) => {
+          const grid = document.getElementById("home-featured-grid");
+          if (grid) {
+            grid.innerHTML = `<div class="inline-banner is-error">${escapeHtml((err && err.message) || "COULD NOT LOAD ACCESSORIES FROM BACKEND.")}</div>`;
+          }
+          const recGrid = document.getElementById("home-recommended-grid");
+          if (recGrid) {
+            recGrid.innerHTML = "";
+          }
+          const moreEl = document.getElementById("andmore-catalogue-list");
+          if (moreEl) {
+            moreEl.innerHTML = `
+              <div class="inline-banner is-error" style="margin-bottom: 14px;">
+                ${escapeHtml((err && err.message) || "BACKEND CATALOGUE UNAVAILABLE.")}
+              </div>
+              ${renderAdditionalCatalogueRowsHtml(getAdditionalCatalogueEntries())}
+            `;
+          }
+        });
+    }
 
     // 6. Start canvas loop (desktop & standard motion; grain disabled for pure #000000 black)
     if (!isReduced) {
@@ -1871,7 +2262,7 @@
       if (!img) return;
       img.decoding = "async";
       const decodeLoaded = () => {
-        if (typeof img.decode === "function") img.decode().catch(() => {});
+        if (typeof img.decode === "function") img.decode().catch(() => { });
       };
       if (img.complete) decodeLoaded();
       else img.addEventListener("load", decodeLoaded, { once: true });
@@ -2182,20 +2573,25 @@
   function renderProductCardHtml(product) {
     const offPct = STORE.discountPercent(product.mrpPaise, product.pricePaise);
     const outOfStock = product.stock <= 0;
+    const productKey = product.slug || product.id;
+    const imgSrc = product.image || "";
+    const fallbackFile = imgSrc ? imgSrc.split("/").pop() : product.slug;
+    const detailsText = product.summary || product.description || "";
     return `
-      <article class="product-card">
-        <a href="#/product/${escapeHtml(product.id)}" class="product-card-link" data-cursor="VIEW">
+      <article class="product-card racex-card">
+        <a href="#/product/${escapeHtml(productKey)}" class="product-card-link" data-cursor="VIEW">
           <div class="product-card-media">
             ${mediaSlotHtml({
-              src: product.image,
-              alt: product.name,
-              fallbackName: product.image.split("/").pop(),
-              lazy: true
-            })}
+      src: imgSrc,
+      alt: product.name,
+      fallbackName: fallbackFile,
+      lazy: true
+    })}
           </div>
           <div class="product-card-body">
-            <span class="mono-label orange">${escapeHtml(product.brand)}</span>
+            <span class="mono-label racex-card-cat">${escapeHtml(product.category || product.brand)}</span>
             <h3 class="product-card-title">${escapeHtml(product.name)}</h3>
+            ${detailsText ? `<p class="product-card-details">${escapeHtml(detailsText)}</p>` : ""}
             <div class="price-row">
               <span class="price-selling">${STORE.formatINR(product.pricePaise)}</span>
               ${product.mrpPaise > product.pricePaise ? `<span class="price-mrp">${STORE.formatINR(product.mrpPaise)}</span>` : ""}
@@ -2205,11 +2601,11 @@
         </a>
         <div class="product-card-footer">
           <button type="button"
-                  class="btn btn-primary btn-full btn-quick-add"
+                  class="btn btn-primary btn-full btn-quick-add racex-add-btn"
                   data-product-id="${escapeHtml(product.id)}"
                   ${outOfStock ? "disabled" : ""}
                   data-cursor="BOOK">
-            ${outOfStock ? "OUT OF STOCK" : "Add to cart"}
+            <span>${outOfStock ? "OUT OF STOCK" : "Add to Cart"}</span>
           </button>
         </div>
       </article>
@@ -2263,75 +2659,36 @@
             ? `Added to cart (max ${res.maxAllowed} per order): ${itemLabel}`
             : `Added to cart: ${itemLabel}`
         );
-        const orig = btn.dataset.origLabel || btn.textContent.trim();
+        const span = btn.querySelector("span");
+        const orig = btn.dataset.origLabel || (span ? span.textContent.trim() : btn.textContent.trim());
         btn.dataset.origLabel = orig;
-        btn.textContent = "ADDED";
+        if (span) span.textContent = "ADDED ✓";
+        else btn.textContent = "ADDED";
         btn.disabled = true;
         window.setTimeout(() => {
-          btn.textContent = orig;
+          if (span) span.textContent = orig;
+          else btn.textContent = orig;
           btn.disabled = false;
           delete btn.dataset.adding;
-        }, 850);
-        openCartDrawer();
+        }, 950);
+        if (btn.getAttribute("data-no-drawer") !== "true") {
+          openCartDrawer();
+        }
       });
     });
   }
 
-  function renderCouponBoxHtml(summary) {
-    const notice = STORE.getCouponNotice();
-    const bannerCls = notice.ok ? "is-ok" : "is-error";
-    return `
-      <div class="coupon-box">
-        <span class="mono-label">COUPON CODE</span>
-        ${
-          summary.couponCode
-            ? `<div class="coupon-chip">
-                 <span>${escapeHtml(summary.couponCode)}</span>
-                 <button type="button" class="btn-remove-coupon" aria-label="Remove coupon">&times;</button>
-               </div>`
-            : `<form class="coupon-form">
-                 <label class="sr-only" for="coupon-input-${Math.random().toString(36).slice(2, 6)}">Coupon code</label>
-                 <input type="text" class="input coupon-code-input" placeholder="e.g. ROYAL10" autocomplete="off" />
-                 <button type="submit" class="btn btn-ghost">Apply</button>
-               </form>`
-        }
-        ${
-          notice.text
-            ? `<div class="inline-banner ${bannerCls}" aria-live="polite">${escapeHtml(notice.text)}</div>`
-            : ""
-        }
-      </div>
-    `;
-  }
-
-  function renderSummaryBoxHtml(summary, { showCoupon = true, showCheckoutBtn = false } = {}) {
-    const freeMsg =
-      summary.items.length > 0 && summary.deliveryMode !== "pickup"
-        ? summary.freeDeliveryRemainingPaise > 0
-          ? `<div class="inline-banner is-orange">ADD ${STORE.formatINR(summary.freeDeliveryRemainingPaise)} MORE FOR FREE DELIVERY.</div>`
-          : `<div class="inline-banner is-ok">ELIGIBLE FOR FREE DELIVERY.</div>`
-        : "";
-
+  function renderSummaryBoxHtml(summary, { showCheckoutBtn = false } = {}) {
     return `
       <div class="summary-box">
-        ${freeMsg}
-        ${showCoupon ? renderCouponBoxHtml(summary) : ""}
         <div class="summary-lines">
           <div class="summary-line">
             <span>Subtotal</span>
             <span class="mono-label" style="color: var(--white);">${STORE.formatINR(summary.subtotalPaise)}</span>
           </div>
-          ${
-            summary.discountPaise > 0
-              ? `<div class="summary-line" style="color: var(--ok);">
-                   <span>Coupon (${escapeHtml(summary.couponCode)})</span>
-                   <span class="mono-label" style="color: var(--ok);">-${STORE.formatINR(summary.discountPaise)}</span>
-                 </div>`
-              : ""
-          }
           <div class="summary-line">
-            <span>Delivery (${summary.deliveryMode === "pickup" ? "Store pickup" : "Standard"})</span>
-            <span class="mono-label" style="color: var(--white);">${summary.deliveryPaise === 0 ? "FREE" : STORE.formatINR(summary.deliveryPaise)}</span>
+            <span>Studio Fitting</span>
+            <span class="mono-label" style="color: var(--white);">${summary.fittingPaise > 0 ? STORE.formatINR(summary.fittingPaise) : "INCLUDED"}</span>
           </div>
           <div class="summary-line">
             <span>GST (incl. 18% GST)</span>
@@ -2342,11 +2699,10 @@
             <span>${STORE.formatINR(summary.totalPaise)}</span>
           </div>
         </div>
-        ${
-          showCheckoutBtn
-            ? `<a href="#/checkout" class="btn btn-primary btn-full btn-go-checkout">Proceed to Checkout</a>`
-            : ""
-        }
+        ${showCheckoutBtn
+        ? `<a href="#/checkout" class="btn btn-primary btn-full btn-go-checkout">Proceed to Checkout</a>`
+        : ""
+      }
       </div>
     `;
   }
@@ -2379,44 +2735,29 @@
         onUpdate();
       });
     });
-
-    container.querySelectorAll(".coupon-form").forEach((form) => {
-      form.addEventListener("submit", (e) => {
-        e.preventDefault();
-        const input = form.querySelector(".coupon-code-input");
-        STORE.applyCoupon(input ? input.value : "");
-        onUpdate();
-      });
-    });
-
-    container.querySelectorAll(".btn-remove-coupon").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        STORE.removeCoupon();
-        onUpdate();
-      });
-    });
   }
 
   function renderCartItemsListHtml(summary) {
     return `
       <div class="cart-items-list">
         ${summary.items
-          .map((item) => {
-            const maxAllowed = Math.min(item.stock, CFG.store.maxQtyPerLine);
-            return `
+        .map((item) => {
+          const maxAllowed = Math.min(item.stock, CFG.store.maxQtyPerLine);
+          const productKey = item.slug || item.id;
+          return `
             <div class="cart-item-row">
-              <a href="#/product/${escapeHtml(item.id)}" class="cart-item-thumb">
+              <a href="#/product/${escapeHtml(productKey)}" class="cart-item-thumb">
                 ${mediaSlotHtml({
-                  src: item.image,
-                  alt: item.name,
-                  fallbackName: item.id,
-                  lazy: true
-                })}
+            src: item.image,
+            alt: item.name,
+            fallbackName: item.slug || item.id,
+            lazy: true
+          })}
               </a>
               <div>
-                <span class="mono-label orange">${escapeHtml(item.brand)}</span>
-                <p class="cart-item-title"><a href="#/product/${escapeHtml(item.id)}">${escapeHtml(item.name)}</a></p>
-                <span class="mono-label">${STORE.formatINR(item.pricePaise)} each</span>
+                <span class="mono-label orange">${escapeHtml(item.category || item.brand)}</span>
+                <p class="cart-item-title"><a href="#/product/${escapeHtml(productKey)}">${escapeHtml(item.name)}</a></p>
+                <span class="mono-label">${STORE.formatINR(item.pricePaise)} each${item.fittingChargePaise > 0 ? " + " + STORE.formatINR(item.fittingChargePaise) + " fitting" : ""}</span>
                 <div class="cart-item-controls">
                   <div class="stepper">
                     <button type="button" class="btn-qty-dec" data-id="${escapeHtml(item.id)}" data-qty="${item.qty}" aria-label="Decrease quantity">&minus;</button>
@@ -2426,17 +2767,30 @@
                   <button type="button" class="text-link-orange btn-remove-item" data-id="${escapeHtml(item.id)}">Remove</button>
                 </div>
               </div>
-              <div class="mono-label" style="color: var(--white);">${STORE.formatINR(item.lineTotalPaise)}</div>
+              <div class="mono-label" style="color: var(--white);">${STORE.formatINR(item.lineTotalPaise + item.lineFittingPaise)}</div>
             </div>
           `;
-          })
-          .join("")}
+        })
+        .join("")}
       </div>
     `;
   }
 
   // ---- Cart Drawer (Focus Trap + Escape) ----
   function renderCartDrawerContents() {
+    if (!STORE.isProductsLoaded()) {
+      cartDrawerBody.innerHTML = `<div class="inline-banner">LOADING GARAGE BAG...</div>`;
+      STORE.ensureProducts()
+        .then(() => {
+          updateCartBadges();
+          if (!cartDrawer.hidden) renderCartDrawerContents();
+        })
+        .catch((err) => {
+          cartDrawerBody.innerHTML = `<div class="inline-banner is-error">${escapeHtml((err && err.message) || "COULD NOT LOAD CART.")}</div>`;
+        });
+      return;
+    }
+
     const summary = STORE.calcSummary();
     if (summary.items.length === 0) {
       cartDrawerBody.innerHTML = `
@@ -2450,7 +2804,7 @@
 
     cartDrawerBody.innerHTML = `
       ${renderCartItemsListHtml(summary)}
-      ${renderSummaryBoxHtml(summary, { showCoupon: true, showCheckoutBtn: true })}
+      ${renderSummaryBoxHtml(summary, { showCheckoutBtn: true })}
       <a href="#/cart" id="drawer-view-cart" class="btn btn-ghost btn-full">View full cart</a>
     `;
 
@@ -2488,13 +2842,21 @@
   const shopReturnState = { visitedShop: false, scrollY: 0, restorePending: false };
 
   function renderShopPage() {
-    const categories = [
-      "All",
-      "Alloy wheels & tyres",
-      "4×4 & Thar mods",
-      "Audio & electronics",
-      "Interior & car care"
-    ];
+    const hashQuery = getHashQueryParams();
+    const initialCategory = hashQuery.get("cat");
+    const initialQuery = hashQuery.get("q");
+    if (initialCategory !== null && initialCategory.trim() !== "") {
+      const meta = resolveCategoryMeta(initialCategory);
+      shopFilterState.category = meta ? meta.category || meta.label : initialCategory.trim();
+      shopFilterState.search = "";
+    } else if (initialQuery !== null) {
+      shopFilterState.search = initialQuery;
+      shopFilterState.category = "All";
+    } else if (!shopReturnState.restorePending) {
+      shopFilterState.search = "";
+      shopFilterState.category = "All";
+    }
+
     appEl.innerHTML = `
       <div class="store-page">
         <div class="container">
@@ -2506,19 +2868,11 @@
 
           <div class="shop-controls">
             <div class="shop-search-wrap">
-              <label for="shop-search" class="sr-only">Search products by name or brand</label>
-              <input id="shop-search" type="search" class="input" placeholder="Search alloy wheels, Thar mods, Pioneer audio, seat covers..." value="${escapeHtml(shopFilterState.search)}" />
+              <label for="shop-search" class="sr-only">Search products by name or category</label>
+              <input id="shop-search" type="search" class="input" placeholder="Search alloy wheels, audio, seat covers, lighting..." value="${escapeHtml(shopFilterState.search)}" />
             </div>
 
-            <div class="shop-chips" role="group" aria-label="Filter by category">
-              ${categories
-                .map(
-                  (cat) => `
-                <button type="button" class="chip-btn ${shopFilterState.category === cat ? "is-active" : ""}" data-cat="${escapeHtml(cat)}">${escapeHtml(cat)}</button>
-              `
-                )
-                .join("")}
-            </div>
+            <div id="shop-chips" class="shop-chips" role="group" aria-label="Filter by category"></div>
 
             <div class="shop-sort-meta">
               <span id="shop-result-count" class="mono-label"></span>
@@ -2531,21 +2885,61 @@
             </div>
           </div>
 
-          <div id="shop-grid-mount"></div>
+          <div id="shop-grid-mount">
+            <div class="inline-banner">LOADING STUDIO CATALOGUE...</div>
+          </div>
         </div>
       </div>
     `;
 
     const searchInput = document.getElementById("shop-search");
+    const chipsWrap = document.getElementById("shop-chips");
     const sortSelect = document.getElementById("shop-sort");
     const countEl = document.getElementById("shop-result-count");
     const gridMount = document.getElementById("shop-grid-mount");
 
+    function renderCategoryChips() {
+      const products = STORE.getProducts();
+      const dynamicCats = Array.from(
+        new Set(products.map((p) => p.category).filter(Boolean))
+      );
+      const navCats = ((CFG.navigation && CFG.navigation.productCategories) || [])
+        .map((c) => c.category || c.label)
+        .filter(Boolean);
+      const categories = ["All", ...Array.from(new Set([...dynamicCats, ...navCats]))];
+      const activeMeta = resolveCategoryMeta(shopFilterState.category);
+      if (shopFilterState.category !== "All" && activeMeta && categories.includes(activeMeta.category)) {
+        shopFilterState.category = activeMeta.category;
+      } else if (!categories.includes(shopFilterState.category)) {
+        shopFilterState.category = "All";
+      }
+      chipsWrap.innerHTML = categories
+        .map(
+          (cat) => `
+          <button type="button" class="chip-btn ${shopFilterState.category === cat ? "is-active" : ""}" data-cat="${escapeHtml(cat)}">${escapeHtml(cat)}</button>
+        `
+        )
+        .join("");
+      chipsWrap.querySelectorAll(".chip-btn").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          shopFilterState.category = chip.getAttribute("data-cat");
+          chipsWrap.querySelectorAll(".chip-btn").forEach((c) => c.classList.toggle("is-active", c === chip));
+          updateGrid();
+        });
+      });
+    }
+
     function updateGrid() {
+      const products = STORE.getProducts();
       const q = shopFilterState.search.trim().toLowerCase();
-      let list = PRODUCTS.filter((p) => {
-        const matchCat = shopFilterState.category === "All" || p.category === shopFilterState.category;
-        const matchQuery = !q || p.name.toLowerCase().includes(q) || p.brand.toLowerCase().includes(q);
+      let list = products.filter((p) => {
+        const matchCat = shopFilterState.category === "All" || productMatchesCategory(p, shopFilterState.category);
+        const matchQuery =
+          !q ||
+          p.name.toLowerCase().includes(q) ||
+          (p.category && p.category.toLowerCase().includes(q)) ||
+          (p.summary && p.summary.toLowerCase().includes(q)) ||
+          p.brand.toLowerCase().includes(q);
         return matchCat && matchQuery;
       });
 
@@ -2560,14 +2954,29 @@
       countEl.textContent = list.length + (list.length === 1 ? " PRODUCT" : " PRODUCTS");
 
       if (list.length === 0) {
+        const activeLabel = shopFilterState.category !== "All" ? shopFilterState.category : "";
+        const emptyMsg = activeLabel
+          ? `No ${activeLabel} products are published from the uploaded catalogue yet. Enquire on WhatsApp for available models and custom-fit options.`
+          : "Nothing matches that. Try another word, or ask us on WhatsApp.";
+        const waQuery = activeLabel || shopFilterState.search;
         gridMount.innerHTML = `
-          <div class="summary-box" style="max-width: 560px;">
-            <p class="body-copy">Nothing matches that. Try another word, or ask us on WhatsApp.</p>
-            <div>
-              <a href="${escapeHtml(whatsappUrl("Hi ROYAL CAR ACCESSORIES, I'm looking for a car accessory: " + shopFilterState.search))}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Ask on WhatsApp</a>
+          <div class="summary-box" style="max-width: 580px;">
+            <p class="body-copy">${escapeHtml(emptyMsg)}</p>
+            <div style="display:flex; flex-wrap:wrap; gap:10px;">
+              <a href="${escapeHtml(whatsappUrl("Hi ROYAL CAR ACCESSORIES, I'm looking for: " + waQuery))}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Enquire on WhatsApp</a>
+              <button type="button" id="shop-reset-filter-btn" class="btn btn-ghost">View All Products</button>
             </div>
           </div>
         `;
+        const resetBtn = document.getElementById("shop-reset-filter-btn");
+        if (resetBtn) {
+          resetBtn.addEventListener("click", () => {
+            shopFilterState.category = "All";
+            shopFilterState.search = "";
+            if (searchInput) searchInput.value = "";
+            window.location.hash = "#/shop";
+          });
+        }
         return;
       }
 
@@ -2591,19 +3000,65 @@
       updateGrid();
     });
 
-    document.querySelectorAll(".shop-chips .chip-btn").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        shopFilterState.category = chip.getAttribute("data-cat");
-        document.querySelectorAll(".shop-chips .chip-btn").forEach((c) => c.classList.toggle("is-active", c === chip));
-        updateGrid();
-      });
-    });
+    function hydrateShop() {
+      renderCategoryChips();
+      updateGrid();
+    }
 
-    updateGrid();
+    if (STORE.isProductsLoaded()) {
+      hydrateShop();
+    } else {
+      countEl.textContent = "LOADING";
+      STORE.ensureProducts()
+        .then(() => {
+          if (currentRoute !== "shop" && currentRoute !== "products") return;
+          hydrateShop();
+          updateCartBadges();
+        })
+        .catch((err) => {
+          countEl.textContent = "ERROR";
+          gridMount.innerHTML = `
+            <div class="summary-box" style="max-width: 560px;">
+              <div class="inline-banner is-error">${escapeHtml((err && err.message) || "COULD NOT LOAD PRODUCTS FROM BACKEND.")}</div>
+              <button type="button" id="shop-retry-btn" class="btn btn-primary">Retry</button>
+            </div>
+          `;
+          const retryBtn = document.getElementById("shop-retry-btn");
+          if (retryBtn) retryBtn.addEventListener("click", () => renderShopPage());
+        });
+    }
   }
 
-  function renderProductPage(productId) {
-    const product = STORE.getProduct(productId);
+  function renderProductPage(productKey) {
+    appEl.innerHTML = `
+      <div class="store-page">
+        <div class="container">
+          ${renderBackBarHtml("#/shop")}
+          <div class="inline-banner">LOADING PRODUCT DETAILS...</div>
+        </div>
+      </div>
+    `;
+
+    Promise.all([STORE.ensureProducts().catch(() => []), STORE.fetchProduct(productKey)])
+      .then(([, product]) => {
+        if (currentRoute !== "product") return;
+        renderProductDetailView(product);
+      })
+      .catch((err) => {
+        if (currentRoute !== "product") return;
+        appEl.innerHTML = `
+          <div class="store-page">
+            <div class="container">
+              ${renderBackBarHtml("#/shop")}
+              <div class="inline-banner is-error">${escapeHtml((err && err.message) || "COULD NOT LOAD PRODUCT.")}</div>
+              <a href="#/shop" class="btn btn-primary" style="margin-top: 16px;">Back to Shop</a>
+            </div>
+          </div>
+        `;
+      });
+  }
+
+  function renderProductDetailView(product) {
     if (!product) {
       appEl.innerHTML = `
         <div class="store-page">
@@ -2618,12 +3073,15 @@
       return;
     }
 
+    const allProducts = STORE.getProducts();
     const offPct = STORE.discountPercent(product.mrpPaise, product.pricePaise);
     const maxQty = Math.min(product.stock, CFG.store.maxQtyPerLine);
     const outOfStock = product.stock <= 0;
-    const sameCat = PRODUCTS.filter((p) => p.id !== product.id && p.category === product.category);
-    const fallbackPool = PRODUCTS.filter((p) => p.id !== product.id && p.category !== product.category);
+    const sameCat = allProducts.filter((p) => p.id !== product.id && p.category === product.category);
+    const fallbackPool = allProducts.filter((p) => p.id !== product.id && p.category !== product.category);
     const related = [...sameCat, ...fallbackPool].slice(0, 3);
+    const images = product.images && product.images.length > 0 ? product.images : [product.image || ""];
+    const mainImg = images[0] || "";
 
     appEl.innerHTML = `
       <div class="store-page">
@@ -2640,24 +3098,39 @@
               <span>/</span>
               <span>${escapeHtml(product.category)}</span>
               <span>/</span>
-              <span style="color: var(--white);">${escapeHtml(product.brand)}</span>
+              <span style="color: var(--white);">${escapeHtml(product.name)}</span>
             </nav>
           </div>
 
           <div class="product-detail-grid">
-            <div class="bracket-frame">
-              <div class="bracket-inner product-detail-media">
-                ${mediaSlotHtml({
-                  src: product.image,
-                  alt: product.name,
-                  fallbackName: product.image.split("/").pop(),
-                  lazy: false
-                })}
+            <div>
+              <div class="bracket-frame">
+                <div id="pdp-main-media" class="bracket-inner product-detail-media">
+                  ${mediaSlotHtml({
+      src: mainImg,
+      alt: product.name,
+      fallbackName: mainImg ? mainImg.split("/").pop() : product.slug,
+      lazy: false
+    })}
+                </div>
               </div>
+              ${images.length > 1
+        ? `<div style="display:flex; gap:10px; margin-top:12px; flex-wrap:wrap;">
+                       ${images
+          .map(
+            (imgUrl, idx) => `
+                         <button type="button" class="chip-btn pdp-thumb-btn ${idx === 0 ? "is-active" : ""}" data-img="${escapeHtml(imgUrl)}" style="padding:4px; height:60px; width:60px;">
+                           <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} view ${idx + 1}" style="width:100%; height:100%; object-fit:cover;" />
+                         </button>`
+          )
+          .join("")}
+                     </div>`
+        : ""
+      }
             </div>
 
             <div class="product-detail-info">
-              <span class="mono-label orange">${escapeHtml(product.brand + " · " + product.category)}</span>
+              <span class="mono-label orange">${escapeHtml(product.category + " · " + product.brand)}</span>
               <h1 class="display-store pdp-title" data-page-heading tabindex="-1">${escapeHtml(product.name)}</h1>
 
               <div class="price-row pdp-price-row">
@@ -2665,9 +3138,46 @@
                 ${product.mrpPaise > product.pricePaise ? `<span class="price-mrp" style="font-size: 16px;">${STORE.formatINR(product.mrpPaise)}</span>` : ""}
                 ${offPct > 0 ? `<span class="price-off-tag">${offPct}% OFF</span>` : ""}
               </div>
-              <span class="mono-label pdp-stock-label">${outOfStock ? "OUT OF STOCK" : "IN STOCK (" + product.stock + " AVAILABLE) · INCL. 18% GST"}</span>
+              <span class="mono-label pdp-stock-label">
+                ${outOfStock ? "OUT OF STOCK" : "IN STOCK (" + product.stock + " AVAILABLE)"}
+                ${product.fittingChargePaise > 0 ? " · +" + STORE.formatINR(product.fittingChargePaise) + " STUDIO FITTING" : " · STUDIO FITTING INCLUDED"}
+                · INCL. 18% GST
+              </span>
 
               <p class="body-copy pdp-desc">${escapeHtml(product.description)}</p>
+
+              ${(Array.isArray(product.specs) && product.specs.length > 0) ||
+        (Array.isArray(product.variants) && product.variants.length > 0) ||
+        product.compatibility
+        ? `<div class="pdp-catalogue-meta">
+                       ${Array.isArray(product.specs) && product.specs.length > 0
+          ? `<div class="pdp-meta-block">
+                                <span class="mono-label racex-kicker-gold">SPECIFICATIONS</span>
+                                <div class="pdp-meta-pills">
+                                  ${product.specs.map((s) => `<span class="pdp-meta-pill">${escapeHtml(s)}</span>`).join("")}
+                                </div>
+                              </div>`
+          : ""
+        }
+                       ${Array.isArray(product.variants) && product.variants.length > 0
+          ? `<div class="pdp-meta-block">
+                                <span class="mono-label racex-kicker-gold">AVAILABLE OPTIONS</span>
+                                <div class="pdp-meta-pills">
+                                  ${product.variants.map((v) => `<span class="pdp-meta-pill">${escapeHtml(v)}</span>`).join("")}
+                                </div>
+                              </div>`
+          : ""
+        }
+                       ${product.compatibility
+          ? `<div class="pdp-meta-block">
+                                <span class="mono-label racex-kicker-gold">VEHICLE COMPATIBILITY</span>
+                                <p class="body-copy" style="margin:4px 0 0; font-size:13px; color:#d4d4d8;">${escapeHtml(product.compatibility)}</p>
+                              </div>`
+          : ""
+        }
+                     </div>`
+        : ""
+      }
 
               <div class="pdp-qty-row">
                 <span class="mono-label">QUANTITY</span>
@@ -2689,8 +3199,8 @@
 
               <div class="pdp-notes-grid">
                 <div class="product-note-box">
-                  <span class="mono-label orange">DELIVERY &amp; PICKUP</span>
-                  <p class="body-copy">Free delivery above ₹2,000 · Pick up from our Vijayawada store</p>
+                  <span class="mono-label orange">BOOKING &amp; FITTING</span>
+                  <p class="body-copy">Reserve online with instant booking code · Fitted at our Vijayawada studio</p>
                 </div>
 
                 <div class="product-note-box">
@@ -2699,29 +3209,47 @@
                     Not sure it fits your car?
                     <a href="${escapeHtml(whatsappUrl("Hi ROYAL CAR ACCESSORIES, will " + product.name + " fit my car?"))}" target="_blank" rel="noopener noreferrer" class="text-link-orange">Chat with us on WhatsApp &rarr;</a>
                   </p>
-                  ${
-                    product.isAudio
-                      ? `<p class="body-copy">
+                  ${product.isAudio
+        ? `<p class="body-copy">
                            Installation available at our Vijayawada store.
                            <a href="#/visit" id="pdp-audio-enq" class="text-link-orange">Book audio installation &rarr;</a>
                          </p>`
-                      : ""
-                  }
+        : ""
+      }
                 </div>
               </div>
             </div>
           </div>
 
-          <section class="related-section" aria-label="You may also like">
-            <span class="mono-label orange">RELATED</span>
-            <h2 class="display-sub" style="margin-top: 8px;">You may also <span class="accent-word">like</span></h2>
-            <div class="related-grid">
-              ${related.map((p) => renderProductCardHtml(p)).join("")}
-            </div>
-          </section>
+          ${related.length > 0
+        ? `<section class="related-section" aria-label="You may also like">
+                   <span class="mono-label orange">RELATED</span>
+                   <h2 class="display-sub" style="margin-top: 8px;">You may also <span class="accent-word">like</span></h2>
+                   <div class="related-grid">
+                     ${related.map((p) => renderProductCardHtml(p)).join("")}
+                   </div>
+                 </section>`
+        : ""
+      }
         </div>
       </div>
     `;
+
+    appEl.querySelectorAll(".pdp-thumb-btn").forEach((thumbBtn) => {
+      thumbBtn.addEventListener("click", () => {
+        const nextSrc = thumbBtn.getAttribute("data-img");
+        const mediaWrap = document.getElementById("pdp-main-media");
+        if (mediaWrap && nextSrc) {
+          mediaWrap.innerHTML = mediaSlotHtml({
+            src: nextSrc,
+            alt: product.name,
+            fallbackName: nextSrc.split("/").pop(),
+            lazy: false
+          });
+        }
+        appEl.querySelectorAll(".pdp-thumb-btn").forEach((b) => b.classList.toggle("is-active", b === thumbBtn));
+      });
+    });
 
     let qty = 1;
     const qtyVal = document.getElementById("pdp-qty-val");
@@ -2789,6 +3317,32 @@
   }
 
   function renderCartPage(bannerMessage = "") {
+    if (!STORE.isProductsLoaded()) {
+      appEl.innerHTML = `
+        <div class="store-page">
+          <div class="container">
+            ${renderBackBarHtml("#/shop")}
+            <div class="inline-banner">LOADING YOUR CART...</div>
+          </div>
+        </div>
+      `;
+      STORE.ensureProducts()
+        .then(() => {
+          if (currentRoute === "cart") renderCartPage(bannerMessage);
+        })
+        .catch((err) => {
+          appEl.innerHTML = `
+            <div class="store-page">
+              <div class="container">
+                ${renderBackBarHtml("#/shop")}
+                <div class="inline-banner is-error">${escapeHtml((err && err.message) || "COULD NOT LOAD CART.")}</div>
+              </div>
+            </div>
+          `;
+        });
+      return;
+    }
+
     const summary = STORE.calcSummary();
     appEl.innerHTML = `
       <div class="store-page">
@@ -2801,17 +3355,16 @@
 
           ${bannerMessage ? `<div class="inline-banner is-orange" style="margin-bottom: 20px;">${escapeHtml(bannerMessage)}</div>` : ""}
 
-          ${
-            summary.items.length === 0
-              ? `<div class="summary-box" style="max-width: 560px;">
+          ${summary.items.length === 0
+        ? `<div class="summary-box" style="max-width: 560px;">
                    <p class="body-copy">Your cart is empty. Explore alloy wheels, 4×4 Thar mods, car audio, seat covers and detailing gear.</p>
                    <div><a href="#/shop" class="btn btn-primary">Shop Accessories</a></div>
                  </div>`
-              : `<div class="cart-layout" id="cart-page-layout">
+        : `<div class="cart-layout" id="cart-page-layout">
                    <div>${renderCartItemsListHtml(summary)}</div>
-                   <div>${renderSummaryBoxHtml(summary, { showCoupon: true, showCheckoutBtn: true })}</div>
+                   <div>${renderSummaryBoxHtml(summary, { showCheckoutBtn: true })}</div>
                  </div>`
-          }
+      }
         </div>
       </div>
     `;
@@ -2830,7 +3383,7 @@
           ${renderBackBarHtml(fallbackHash)}
           <div class="auth-grid">
             <div class="auth-brand-panel">
-              <img src="${escapeHtml(CFG.brand.logoPath)}" alt="ROYAL CAR ACCESSORIES" class="auth-logo" />
+              <img src="${escapeHtml(CFG.brand.logoPath)}" alt="RACEX — Royal Accessories" class="auth-logo" />
               <span class="mono-label orange">MEMBER GARAGE</span>
               <h2 class="display-sub">Your garage, <span class="accent-word">online</span></h2>
               <ul class="auth-bullets">
@@ -2850,19 +3403,33 @@
     `;
   }
 
+  function getHashQueryParams() {
+    const raw = window.location.hash || "";
+    const qIdx = raw.indexOf("?");
+    const searchParams = new URLSearchParams(window.location.search || "");
+    if (qIdx >= 0) {
+      const hashParams = new URLSearchParams(raw.slice(qIdx + 1));
+      hashParams.forEach((v, k) => searchParams.set(k, v));
+    }
+    return searchParams;
+  }
+
   function renderLoginPage() {
     if (STORE.auth.getUser()) {
       window.location.hash = "#/account";
       return;
     }
 
+    const queryParams = getHashQueryParams();
+    const oauthErrMsg = queryParams.get("message");
+
     appEl.innerHTML = renderAuthShell(
       `Sign <span class="accent-word">in</span>`,
       `
       <form id="login-form" class="form-stack" novalidate>
         <div class="field">
-          <label for="login-id" class="field-label">Email or 10-digit mobile</label>
-          <input id="login-id" type="text" class="input" required autocomplete="username" />
+          <label for="login-id" class="field-label">Email address</label>
+          <input id="login-id" type="email" class="input" required autocomplete="email" placeholder="you@example.com" />
           <span class="field-error" id="err-login-id" aria-live="polite"></span>
         </div>
 
@@ -2880,8 +3447,11 @@
           <a href="#/register" class="text-link-orange">Create an account &rarr;</a>
         </div>
 
-        <div id="login-info" aria-live="polite"></div>
-        <button type="submit" class="btn btn-primary btn-full">Sign In</button>
+        <div id="login-info" aria-live="polite">
+          ${oauthErrMsg ? `<div class="inline-banner is-error">${escapeHtml(oauthErrMsg)}</div>` : ""}
+        </div>
+        <button type="submit" id="login-submit-btn" class="btn btn-primary btn-full">Sign In</button>
+        <div id="login-oauth-slot"></div>
       </form>
       `
     );
@@ -2891,6 +3461,20 @@
     const toggleBtn = document.getElementById("toggle-login-pw");
     const forgotBtn = document.getElementById("forgot-pw-btn");
     const infoEl = document.getElementById("login-info");
+    const submitBtn = document.getElementById("login-submit-btn");
+    const oauthSlot = document.getElementById("login-oauth-slot");
+
+    STORE.auth.getProviders().then((providers) => {
+      if (currentRoute !== "login" || !oauthSlot) return;
+      if (providers && providers.google) {
+        const nextHash = postLoginRedirect && postLoginRedirect !== "#/account" ? "/#/account" : "/";
+        oauthSlot.innerHTML = `
+          <a href="${escapeHtml(API.auth.googleStartUrl(nextHash))}" class="btn btn-ghost btn-full" style="margin-top: 8px;">
+            Continue with Google
+          </a>
+        `;
+      }
+    });
 
     toggleBtn.addEventListener("click", () => {
       const nextType = pwEl.type === "password" ? "text" : "password";
@@ -2899,14 +3483,14 @@
     });
 
     forgotBtn.addEventListener("click", () => {
-      infoEl.innerHTML = `<div class="inline-banner is-orange">CONTACT US ON WHATSAPP (${escapeHtml(CFG.contact.phoneDisplay)}) TO RESET YOUR DEMO PASSWORD.</div>`;
+      infoEl.innerHTML = `<div class="inline-banner is-orange">CONTACT US ON WHATSAPP (${escapeHtml(CFG.contact.phoneDisplay)}) FOR PASSWORD RESET HELP.</div>`;
     });
 
     const validateField = (field) => {
       if (field === "id") {
         const val = idEl.value.trim();
-        const ok = STORE.validateEmail(val) || STORE.validateMobile(val);
-        document.getElementById("err-login-id").textContent = ok ? "" : "ENTER A VALID EMAIL OR 10-DIGIT MOBILE NUMBER";
+        const ok = STORE.validateEmail(val);
+        document.getElementById("err-login-id").textContent = ok ? "" : "ENTER A VALID EMAIL ADDRESS";
         idEl.classList.toggle("is-invalid", !ok);
         return ok;
       }
@@ -2926,14 +3510,25 @@
       if (!okId) { idEl.focus(); return; }
       if (!okPw) { pwEl.focus(); return; }
 
-      const res = await STORE.auth.login({ identifier: idEl.value, password: pwEl.value });
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Signing in...";
+      infoEl.innerHTML = "";
+
+      const res = await STORE.auth.login({ email: idEl.value, password: pwEl.value });
       if (!res.ok) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Sign In";
         infoEl.innerHTML = `<div class="inline-banner is-error">${escapeHtml(res.error)}</div>`;
         pwEl.focus();
         return;
       }
       updateAuthLinks();
-      const dest = postLoginRedirect || "#/account";
+      const dest =
+        postLoginRedirect && postLoginRedirect !== "#/account"
+          ? postLoginRedirect
+          : STORE.auth.isStaff()
+            ? "#/admin"
+            : "#/account";
       postLoginRedirect = "#/account";
       window.location.hash = dest;
     });
@@ -2996,7 +3591,7 @@
 
         <div id="reg-info" aria-live="polite"></div>
 
-        <button type="submit" class="btn btn-primary btn-full">Create Account</button>
+        <button type="submit" id="reg-submit-btn" class="btn btn-primary btn-full">Create Account</button>
         <div style="text-align: right;">
           <a href="#/login" class="text-link-orange">Already have an account? Sign in &rarr;</a>
         </div>
@@ -3013,6 +3608,7 @@
     const termsEl = document.getElementById("reg-terms");
     const strengthEl = document.getElementById("reg-pw-strength");
     const infoEl = document.getElementById("reg-info");
+    const submitBtn = document.getElementById("reg-submit-btn");
 
     document.getElementById("toggle-reg-pw").addEventListener("click", (e) => {
       const nextType = pwEl.type === "password" ? "text" : "password";
@@ -3090,6 +3686,10 @@
         return;
       }
 
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Creating account...";
+      infoEl.innerHTML = "";
+
       const res = await STORE.auth.register({
         name: nameEl.value,
         email: emailEl.value,
@@ -3098,6 +3698,8 @@
       });
 
       if (!res.ok) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Create Account";
         infoEl.innerHTML = `<div class="inline-banner is-error">${escapeHtml(res.error)}</div>`;
         if (res.field === "email") emailEl.focus();
         else if (res.field === "mobile") mobEl.focus();
@@ -3112,6 +3714,22 @@
   }
 
   function renderAccountPage() {
+    if (!STORE.auth.isSessionChecked()) {
+      appEl.innerHTML = `
+        <div class="store-page">
+          <div class="container">
+            ${renderBackBarHtml("#/shop")}
+            <div class="inline-banner">CHECKING SESSION...</div>
+          </div>
+        </div>
+      `;
+      STORE.auth.refreshSession().then(() => {
+        updateAuthLinks();
+        if (currentRoute === "account") renderAccountPage();
+      });
+      return;
+    }
+
     const user = STORE.auth.getUser();
     if (!user) {
       postLoginRedirect = "#/account";
@@ -3119,8 +3737,9 @@
       return;
     }
 
-    const orders = STORE.getOrdersForCurrentUser();
+    const recentOrders = STORE.getRecentOrders();
     const addr = user.address;
+    const isStaff = STORE.auth.isStaff();
 
     appEl.innerHTML = `
       <div class="store-page">
@@ -3128,10 +3747,13 @@
           ${renderBackBarHtml("#/shop")}
           <div style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 16px; margin-bottom: 32px;">
             <div>
-              <span class="mono-label orange">MY ACCOUNT</span>
+              <span class="mono-label orange">MY ACCOUNT · ${escapeHtml(user.role)}</span>
               <h1 class="display-store" data-page-heading tabindex="-1">Hello, <span class="accent-word">${escapeHtml(user.name.split(/\s+/)[0])}</span></h1>
             </div>
-            <button type="button" id="logout-btn" class="btn btn-ghost">Log out</button>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              ${isStaff ? `<a href="#/admin" class="btn btn-primary">Admin Console</a>` : ""}
+              <button type="button" id="logout-btn" class="btn btn-ghost">Log out</button>
+            </div>
           </div>
 
           <div class="account-grid">
@@ -3140,51 +3762,66 @@
                 <span class="mono-label orange">PROFILE</span>
                 <p style="margin: 8px 0 4px; color: var(--white); font-weight: 500;">${escapeHtml(user.name)}</p>
                 <p class="mono-label">${escapeHtml(user.email)}</p>
-                <p class="mono-label">+91 ${escapeHtml(user.mobile)}</p>
+                ${user.mobile ? `<p class="mono-label">+91 ${escapeHtml(user.mobile)}</p>` : ""}
               </div>
               <div style="border-top: 1px solid var(--hairline); padding-top: 16px;">
-                <span class="mono-label orange">SAVED ADDRESS</span>
-                ${
-                  addr
-                    ? `<p style="margin: 8px 0 0; font-size: 14px; color: var(--white);">
-                         ${escapeHtml(addr.address1)}${addr.address2 ? ", " + escapeHtml(addr.address2) : ""}<br />
-                         ${escapeHtml(addr.city)}, ${escapeHtml(addr.state)} — ${escapeHtml(addr.pin)}
+                <span class="mono-label orange">SAVED DETAILS</span>
+                ${addr
+        ? `<p style="margin: 8px 0 0; font-size: 14px; color: var(--white);">
+                         ${addr.vehicle ? "Vehicle: " + escapeHtml(addr.vehicle) + "<br />" : ""}
+                         ${addr.address1 ? escapeHtml(addr.address1) + (addr.address2 ? ", " + escapeHtml(addr.address2) : "") + "<br />" : ""}
+                         ${addr.city ? escapeHtml(addr.city) + ", " + escapeHtml(addr.state) + (addr.pin ? " — " + escapeHtml(addr.pin) : "") : ""}
                        </p>`
-                    : `<p class="body-copy" style="margin-top: 8px;">Saved automatically on your first order.</p>`
-                }
+        : `<p class="body-copy" style="margin-top: 8px;">Saved automatically on your first booking.</p>`
+      }
+              </div>
+              <div style="border-top: 1px solid var(--hairline); padding-top: 16px;">
+                <span class="mono-label orange">LOOKUP BOOKING BY CODE</span>
+                <form id="acc-order-lookup" class="coupon-form" style="margin-top: 10px;">
+                  <input id="acc-order-code" type="text" class="input" placeholder="e.g. HZ-7K3M9" style="text-transform:uppercase;" />
+                  <button type="submit" class="btn btn-ghost">Find</button>
+                </form>
               </div>
             </div>
 
             <div class="order-card">
-              <span class="mono-label orange">ORDER HISTORY (${orders.length})</span>
-              ${
-                orders.length === 0
-                  ? `<p class="body-copy" style="margin-top: 12px;">No orders placed yet.</p>
+              <span class="mono-label orange">RECENT BOOKINGS (${recentOrders.length})</span>
+              ${recentOrders.length === 0
+        ? `<p class="body-copy" style="margin-top: 12px;">No bookings placed from this browser yet. Enter any booking code on the left to view it.</p>
                      <a href="#/shop" class="btn btn-primary" style="margin-top: 16px;">Shop Accessories</a>`
-                  : `<div class="hairline-list" style="margin-top: 16px;">
-                       ${orders
-                         .map(
-                           (o) => `
+        : `<div class="hairline-list" style="margin-top: 16px;">
+                       ${recentOrders
+          .map(
+            (o) => `
                          <div style="padding: 16px 0; border-bottom: 1px solid var(--hairline); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
                            <div>
-                             <span class="mono-label orange">${escapeHtml(o.id)}</span>
-                             <p style="margin: 4px 0; color: var(--white);">${o.items.length} item(s) · ${STORE.formatINR(o.totalPaise)}</p>
+                             <span class="mono-label orange">${escapeHtml(o.code)}</span>
+                             <p style="margin: 4px 0; color: var(--white);">${o.itemCount} item(s) · ${STORE.formatINR(o.total)}</p>
                              <span class="mono-label">${new Date(o.createdAt).toLocaleDateString("en-IN")} · ${escapeHtml(o.status)}</span>
                            </div>
-                           <a href="#/order/${escapeHtml(o.id)}" class="btn btn-ghost btn-sm">View order</a>
+                           <a href="#/order/${escapeHtml(o.code)}" class="btn btn-ghost btn-sm">View booking</a>
                          </div>`
-                         )
-                         .join("")}
+          )
+          .join("")}
                      </div>`
-              }
+      }
             </div>
           </div>
         </div>
       </div>
     `;
 
-    document.getElementById("logout-btn").addEventListener("click", () => {
-      STORE.auth.logout();
+    const lookupForm = document.getElementById("acc-order-lookup");
+    if (lookupForm) {
+      lookupForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const code = (document.getElementById("acc-order-code").value || "").trim().toUpperCase();
+        if (code) window.location.hash = "#/order/" + encodeURIComponent(code);
+      });
+    }
+
+    document.getElementById("logout-btn").addEventListener("click", async () => {
+      await STORE.auth.logout();
       updateAuthLinks();
       window.location.hash = "#/login";
     });
@@ -3192,6 +3829,32 @@
 
   // ---- Checkout Page (#/checkout) ----
   function renderCheckoutPage() {
+    if (!STORE.isProductsLoaded()) {
+      appEl.innerHTML = `
+        <div class="store-page">
+          <div class="container">
+            ${renderBackBarHtml("#/cart")}
+            <div class="inline-banner">PREPARING CHECKOUT...</div>
+          </div>
+        </div>
+      `;
+      STORE.ensureProducts()
+        .then(() => {
+          if (currentRoute === "checkout") renderCheckoutPage();
+        })
+        .catch((err) => {
+          appEl.innerHTML = `
+            <div class="store-page">
+              <div class="container">
+                ${renderBackBarHtml("#/cart")}
+                <div class="inline-banner is-error">${escapeHtml((err && err.message) || "COULD NOT LOAD CHECKOUT.")}</div>
+              </div>
+            </div>
+          `;
+        });
+      return;
+    }
+
     const summary = STORE.calcSummary();
     if (summary.items.length === 0) {
       renderCartPage("YOUR CART IS EMPTY. ADD ACCESSORIES BEFORE CHECKING OUT.");
@@ -3200,45 +3863,36 @@
 
     const user = STORE.auth.getUser();
     const state = STORE.getCheckoutState();
-    const d = state.details;
-    const isDemo = CFG.store.PAYMENT_MODE === "demo";
 
     appEl.innerHTML = `
       <div class="store-page">
         <div class="container">
           ${renderBackBarHtml("#/cart")}
           <div class="section-header" style="margin-bottom: 20px;">
-            <span class="mono-label orange">CHECKOUT — ROYAL CAR ACCESSORIES</span>
-            <h1 class="display-store" data-page-heading tabindex="-1">Secure <span class="accent-word">checkout</span></h1>
+            <span class="mono-label orange">BOOKING CHECKOUT — ROYAL CAR ACCESSORIES</span>
+            <h1 class="display-store" data-page-heading tabindex="-1">Confirm <span class="accent-word">booking</span></h1>
           </div>
 
-          ${
-            isDemo
-              ? `<div class="inline-banner is-orange" style="margin-bottom: 24px;">DEMO CHECKOUT — NO REAL PAYMENT IS TAKEN</div>`
-              : ""
-          }
-
-          ${
-            !user
-              ? `<div class="summary-box" style="margin-bottom: 24px; flex-direction: row; justify-content: space-between; align-items: center; flex-wrap: wrap;">
+          ${!user
+        ? `<div class="summary-box" style="margin-bottom: 24px; flex-direction: row; justify-content: space-between; align-items: center; flex-wrap: wrap;">
                    <div>
                      <span class="mono-label orange">ACCOUNT OR GUEST</span>
-                     <p class="body-copy" style="margin-top: 4px;">Sign in to use member coupons like WELCOME5, or continue below as a guest.</p>
+                     <p class="body-copy" style="margin-top: 4px;">Sign in to save your vehicle details, or continue below as a guest.</p>
                    </div>
                    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                      <button type="button" id="chk-go-login" class="btn btn-ghost btn-sm">Login / Register</button>
                      <span class="chip-btn is-active" style="cursor: default;">Continuing as Guest</span>
                    </div>
                  </div>`
-              : ""
-          }
+        : ""
+      }
 
           <div class="checkout-stepper" role="tablist" aria-label="Checkout steps">
             <div class="step-pill ${state.step === 1 ? "is-active" : state.step > 1 ? "is-done" : ""}">
               <span class="num-badge">01</span> DETAILS
             </div>
             <div class="step-pill ${state.step === 2 ? "is-active" : state.step > 2 ? "is-done" : ""}">
-              <span class="num-badge">02</span> PAYMENT
+              <span class="num-badge">02</span> PAYMENT PREF
             </div>
             <div class="step-pill ${state.step === 3 ? "is-active" : ""}">
               <span class="num-badge">03</span> REVIEW
@@ -3254,7 +3908,7 @@
                 <span>${STORE.formatINR(summary.totalPaise)}</span>
               </button>
               <div id="checkout-summary-content" class="checkout-summary-content is-collapsed">
-                ${renderSummaryBoxHtml(summary, { showCoupon: true, showCheckoutBtn: false })}
+                ${renderSummaryBoxHtml(summary, { showCheckoutBtn: false })}
               </div>
             </aside>
           </div>
@@ -3279,8 +3933,6 @@
       });
     }
 
-    bindCartItemAndCouponHandlers(document.querySelector(".checkout-summary-sticky"), () => renderCheckoutPage());
-
     const stepMount = document.getElementById("checkout-step-mount");
     if (state.step === 1) renderCheckoutStep1(stepMount, state);
     else if (state.step === 2) renderCheckoutStep2(stepMount, state, summary);
@@ -3289,32 +3941,41 @@
 
   function renderCheckoutStep1(mount, state) {
     const d = state.details;
+    const isDelivery = d.deliveryMode === "delivery";
     mount.innerHTML = `
-      <form id="chk-step1-form" class="enquiry-panel" novalidate>
-        <h2 class="display-sub">01 — Billing &amp; <span class="accent-word">delivery</span> details</h2>
+      <form id="chk-step1-form" class="order-card" novalidate>
+        <h2 class="display-sub">01 — Contact &amp; <span class="accent-word">vehicle</span> details</h2>
         <div class="form-stack">
           <div class="field">
-            <span class="field-label">Delivery option</span>
+            <span class="field-label">Fulfilment option</span>
             <div class="form-row-2">
-              <label class="payment-panel ${d.deliveryMode === "delivery" ? "is-selected" : ""}" style="padding: 12px 14px; cursor: pointer;">
+              <label class="payment-panel ${!isDelivery ? "is-selected" : ""}" style="padding: 12px 14px; cursor: pointer;">
                 <span class="radio-row" style="display:flex; align-items:center; gap:10px;">
-                  <input type="radio" name="deliveryMode" value="delivery" ${d.deliveryMode === "delivery" ? "checked" : ""} />
-                  <span>Delivery to this address</span>
+                  <input type="radio" name="deliveryMode" value="pickup" ${!isDelivery ? "checked" : ""} />
+                  <span>Studio pickup &amp; fitting</span>
                 </span>
               </label>
-              <label class="payment-panel ${d.deliveryMode === "pickup" ? "is-selected" : ""}" style="padding: 12px 14px; cursor: pointer;">
+              <label class="payment-panel ${isDelivery ? "is-selected" : ""}" style="padding: 12px 14px; cursor: pointer;">
                 <span class="radio-row" style="display:flex; align-items:center; gap:10px;">
-                  <input type="radio" name="deliveryMode" value="pickup" ${d.deliveryMode === "pickup" ? "checked" : ""} />
-                  <span>Pick up from store (Free)</span>
+                  <input type="radio" name="deliveryMode" value="delivery" ${isDelivery ? "checked" : ""} />
+                  <span>Delivery to address</span>
                 </span>
               </label>
             </div>
           </div>
 
-          <div class="field">
-            <label for="chk-name" class="field-label">Full name</label>
-            <input id="chk-name" type="text" class="input" value="${escapeHtml(d.name)}" required autocomplete="name" />
-            <span class="field-error" id="err-chk-name" aria-live="polite"></span>
+          <div class="form-row-2">
+            <div class="field">
+              <label for="chk-name" class="field-label">Full name</label>
+              <input id="chk-name" type="text" class="input" value="${escapeHtml(d.name)}" required autocomplete="name" />
+              <span class="field-error" id="err-chk-name" aria-live="polite"></span>
+            </div>
+
+            <div class="field">
+              <label for="chk-vehicle" class="field-label">Vehicle make &amp; model</label>
+              <input id="chk-vehicle" type="text" class="input" value="${escapeHtml(d.vehicle || "")}" placeholder="e.g. Mahindra Thar / Creta" />
+              <span class="field-error" id="err-chk-vehicle" aria-live="polite"></span>
+            </div>
           </div>
 
           <div class="form-row-2">
@@ -3328,86 +3989,62 @@
             </div>
 
             <div class="field">
-              <label for="chk-email" class="field-label">Email address</label>
-              <input id="chk-email" type="email" class="input" value="${escapeHtml(d.email)}" required autocomplete="email" />
+              <label for="chk-email" class="field-label">Email address (optional)</label>
+              <input id="chk-email" type="email" class="input" value="${escapeHtml(d.email)}" autocomplete="email" />
               <span class="field-error" id="err-chk-email" aria-live="polite"></span>
             </div>
           </div>
 
-          <div class="field">
-            <label for="chk-addr1" class="field-label">Address line 1</label>
-            <input id="chk-addr1" type="text" class="input" value="${escapeHtml(d.address1)}" required autocomplete="address-line1" />
-            <span class="field-error" id="err-chk-addr1" aria-live="polite"></span>
-          </div>
-
-          <div class="field">
-            <label for="chk-addr2" class="field-label">Address line 2 (optional)</label>
-            <input id="chk-addr2" type="text" class="input" value="${escapeHtml(d.address2)}" autocomplete="address-line2" />
-          </div>
-
-          <div class="form-row-2">
+          <div id="chk-delivery-fields" style="display: ${isDelivery ? "flex" : "none"}; flex-direction: column; gap: 16px;">
             <div class="field">
-              <label for="chk-city" class="field-label">City</label>
-              <input id="chk-city" type="text" class="input" value="${escapeHtml(d.city)}" required autocomplete="address-level2" />
-              <span class="field-error" id="err-chk-city" aria-live="polite"></span>
+              <label for="chk-addr1" class="field-label">Address line 1</label>
+              <input id="chk-addr1" type="text" class="input" value="${escapeHtml(d.address1)}" autocomplete="address-line1" />
+              <span class="field-error" id="err-chk-addr1" aria-live="polite"></span>
             </div>
 
             <div class="field">
-              <label for="chk-state" class="field-label">State / UT</label>
-              <select id="chk-state" class="select">
-                ${CFG.store.indianStates
-                  .map((st) => `<option value="${escapeHtml(st)}" ${d.state === st ? "selected" : ""}>${escapeHtml(st)}</option>`)
-                  .join("")}
-              </select>
-            </div>
-          </div>
-
-          <div class="form-row-2">
-            <div class="field">
-              <label for="chk-pin" class="field-label">PIN code (6 digits)</label>
-              <input id="chk-pin" type="text" class="input" inputmode="numeric" maxlength="6" value="${escapeHtml(d.pin)}" required autocomplete="postal-code" />
-              <span class="field-error" id="err-chk-pin" aria-live="polite"></span>
+              <label for="chk-addr2" class="field-label">Address line 2 (optional)</label>
+              <input id="chk-addr2" type="text" class="input" value="${escapeHtml(d.address2)}" autocomplete="address-line2" />
             </div>
 
-            <div class="field">
-              <label for="chk-gstin" class="field-label">GSTIN (optional, 15 chars)</label>
-              <input id="chk-gstin" type="text" class="input" maxlength="15" value="${escapeHtml(d.gstin)}" placeholder="e.g. 37AAAAA0000A1Z5" />
-              <span class="field-error" id="err-chk-gstin" aria-live="polite"></span>
-            </div>
-          </div>
-
-          <label class="checkbox-row">
-            <input type="checkbox" id="chk-billing-same" ${d.billingSame ? "checked" : ""} />
-            <span>Billing address is same as delivery</span>
-          </label>
-
-          <div id="chk-billing-extra" style="display: ${d.billingSame ? "none" : "flex"}; flex-direction: column; gap: 14px; padding: 14px; border: 1px solid var(--hairline);">
-            <span class="mono-label orange">BILLING ADDRESS</span>
-            <div class="field">
-              <label for="chk-b-addr1" class="field-label">Billing address line 1</label>
-              <input id="chk-b-addr1" type="text" class="input" value="${escapeHtml(d.billingAddress1)}" />
-              <span class="field-error" id="err-chk-b-addr1" aria-live="polite"></span>
-            </div>
             <div class="form-row-2">
               <div class="field">
-                <label for="chk-b-city" class="field-label">City</label>
-                <input id="chk-b-city" type="text" class="input" value="${escapeHtml(d.billingCity)}" />
-                <span class="field-error" id="err-chk-b-city" aria-live="polite"></span>
+                <label for="chk-city" class="field-label">City</label>
+                <input id="chk-city" type="text" class="input" value="${escapeHtml(d.city)}" autocomplete="address-level2" />
+                <span class="field-error" id="err-chk-city" aria-live="polite"></span>
               </div>
+
               <div class="field">
-                <label for="chk-b-pin" class="field-label">PIN code</label>
-                <input id="chk-b-pin" type="text" class="input" inputmode="numeric" maxlength="6" value="${escapeHtml(d.billingPin)}" />
-                <span class="field-error" id="err-chk-b-pin" aria-live="polite"></span>
+                <label for="chk-state" class="field-label">State / UT</label>
+                <select id="chk-state" class="select">
+                  ${CFG.store.indianStates
+        .map((st) => `<option value="${escapeHtml(st)}" ${d.state === st ? "selected" : ""}>${escapeHtml(st)}</option>`)
+        .join("")}
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row-2">
+              <div class="field">
+                <label for="chk-pin" class="field-label">PIN code (6 digits)</label>
+                <input id="chk-pin" type="text" class="input" inputmode="numeric" maxlength="6" value="${escapeHtml(d.pin)}" autocomplete="postal-code" />
+                <span class="field-error" id="err-chk-pin" aria-live="polite"></span>
+              </div>
+
+              <div class="field">
+                <label for="chk-gstin" class="field-label">GSTIN (optional)</label>
+                <input id="chk-gstin" type="text" class="input" maxlength="15" value="${escapeHtml(d.gstin)}" placeholder="e.g. 37AAAAA0000A1Z5" />
+                <span class="field-error" id="err-chk-gstin" aria-live="polite"></span>
               </div>
             </div>
           </div>
 
           <div class="field">
-            <label for="chk-note" class="field-label">Order note (optional)</label>
-            <textarea id="chk-note" class="textarea" placeholder="Vehicle model or delivery instructions">${escapeHtml(d.note)}</textarea>
+            <label for="chk-note" class="field-label">Booking note (optional)</label>
+            <textarea id="chk-note" class="textarea" placeholder="Preferred fitting date, colour choice, or delivery note">${escapeHtml(d.note)}</textarea>
           </div>
 
-          <button type="submit" class="btn btn-primary btn-full">Continue to Payment &rarr;</button>
+          <button type="submit" class="btn btn-primary btn-full">Continue &rarr;</button>
         </div>
       </form>
     `;
@@ -3419,15 +4056,10 @@
       });
     });
 
-    const billingChk = document.getElementById("chk-billing-same");
-    const billingExtra = document.getElementById("chk-billing-extra");
-    billingChk.addEventListener("change", () => {
-      billingExtra.style.display = billingChk.checked ? "none" : "flex";
-    });
-
     document.getElementById("chk-step1-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const name = document.getElementById("chk-name");
+      const vehicle = document.getElementById("chk-vehicle");
       const mobile = document.getElementById("chk-mobile");
       const email = document.getElementById("chk-email");
       const addr1 = document.getElementById("chk-addr1");
@@ -3437,31 +4069,27 @@
       const pin = document.getElementById("chk-pin");
       const gstin = document.getElementById("chk-gstin");
       const note = document.getElementById("chk-note");
-      const bAddr1 = document.getElementById("chk-b-addr1");
-      const bCity = document.getElementById("chk-b-city");
-      const bPin = document.getElementById("chk-b-pin");
+      const mode = mount.querySelector('input[name="deliveryMode"]:checked').value;
 
       const checks = [
         [name, name.value.trim().length >= 2, "err-chk-name", "ENTER YOUR FULL NAME"],
         [mobile, STORE.validateMobile(mobile.value), "err-chk-mobile", "ENTER A VALID 10-DIGIT INDIAN MOBILE"],
-        [email, STORE.validateEmail(email.value), "err-chk-email", "ENTER A VALID EMAIL ADDRESS"],
-        [addr1, addr1.value.trim().length >= 4, "err-chk-addr1", "ENTER YOUR STREET ADDRESS"],
-        [city, city.value.trim().length >= 2, "err-chk-city", "ENTER YOUR CITY"],
-        [pin, STORE.validatePIN(pin.value), "err-chk-pin", "ENTER A VALID 6-DIGIT PIN CODE"],
-        [gstin, STORE.validateGSTIN(gstin.value), "err-chk-gstin", "INVALID 15-CHARACTER GSTIN FORMAT"]
+        [email, !email.value.trim() || STORE.validateEmail(email.value), "err-chk-email", "ENTER A VALID EMAIL ADDRESS"]
       ];
 
-      if (!billingChk.checked) {
+      if (mode === "delivery") {
         checks.push(
-          [bAddr1, bAddr1.value.trim().length >= 4, "err-chk-b-addr1", "ENTER BILLING ADDRESS"],
-          [bCity, bCity.value.trim().length >= 2, "err-chk-b-city", "ENTER BILLING CITY"],
-          [bPin, STORE.validatePIN(bPin.value), "err-chk-b-pin", "ENTER 6-DIGIT BILLING PIN"]
+          [addr1, addr1.value.trim().length >= 4, "err-chk-addr1", "ENTER YOUR STREET ADDRESS"],
+          [city, city.value.trim().length >= 2, "err-chk-city", "ENTER YOUR CITY"],
+          [pin, STORE.validatePIN(pin.value), "err-chk-pin", "ENTER A VALID 6-DIGIT PIN CODE"],
+          [gstin, STORE.validateGSTIN(gstin.value), "err-chk-gstin", "INVALID 15-CHARACTER GSTIN FORMAT"]
         );
       }
 
       let firstBad = null;
       for (const [el, ok, errId, msg] of checks) {
-        document.getElementById(errId).textContent = ok ? "" : msg;
+        const errSpan = document.getElementById(errId);
+        if (errSpan) errSpan.textContent = ok ? "" : msg;
         el.classList.toggle("is-invalid", !ok);
         if (!ok && !firstBad) firstBad = el;
       }
@@ -3471,11 +4099,11 @@
         return;
       }
 
-      const mode = mount.querySelector('input[name="deliveryMode"]:checked').value;
       STORE.saveCheckoutState({
         step: 2,
         details: {
           name: name.value.trim(),
+          vehicle: vehicle.value.trim(),
           mobile: STORE.normalizeMobile(mobile.value),
           email: email.value.trim(),
           address1: addr1.value.trim(),
@@ -3485,10 +4113,6 @@
           pin: pin.value.trim(),
           gstin: gstin.value.trim().toUpperCase(),
           deliveryMode: mode,
-          billingSame: billingChk.checked,
-          billingAddress1: bAddr1.value.trim(),
-          billingCity: bCity.value.trim(),
-          billingPin: bPin.value.trim(),
           note: note.value.trim()
         }
       });
@@ -3498,54 +4122,64 @@
   }
 
   function renderCheckoutStep2(mount, state, summary) {
-    const pm = state.paymentMethod;
+    const pm = state.paymentMethod || "studio";
     const totalLabel = STORE.formatINR(summary.totalPaise);
     const meta = state.paymentMeta;
 
     mount.innerHTML = `
-      <div class="enquiry-panel">
+      <div class="order-card">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
-          <h2 class="display-sub">02 — Payment <span class="accent-word">method</span></h2>
+          <h2 class="display-sub">02 — Payment <span class="accent-word">preference</span></h2>
           <button type="button" id="chk-back-1" class="text-link-orange">&larr; Edit details</button>
         </div>
 
-        <div class="payment-panels" role="radiogroup" aria-label="Payment method">
-          <!-- 1. UPI -->
+        <div class="payment-panels" role="radiogroup" aria-label="Payment preference">
+          <!-- 1. Pay at Studio -->
+          <div class="payment-panel ${pm === "studio" ? "is-selected" : ""}" data-pm="studio">
+            <div class="payment-panel-head">
+              <label>
+                <input type="radio" name="paymentMethod" value="studio" ${pm === "studio" ? "checked" : ""} />
+                <span>Pay at Studio / On Delivery</span>
+              </label>
+              <span class="mono-label orange">RECOMMENDED</span>
+            </div>
+            <div class="payment-panel-body">
+              <p class="body-copy" style="margin-bottom: 14px;">Reserve your accessories now and pay at our Vijayawada studio via UPI, card, or cash after fitment check.</p>
+              <button type="button" id="btn-pay-studio" class="btn btn-primary btn-full">Review Booking · ${totalLabel}</button>
+            </div>
+          </div>
+
+          <!-- 2. UPI Preference -->
           <div class="payment-panel ${pm === "upi" ? "is-selected" : ""}" data-pm="upi">
             <div class="payment-panel-head">
               <label>
                 <input type="radio" name="paymentMethod" value="upi" ${pm === "upi" ? "checked" : ""} />
                 <span>UPI (Google Pay, PhonePe, Paytm, BHIM)</span>
               </label>
-              <span class="mono-label orange">INSTANT</span>
+              <span class="mono-label">STUDIO COUNTER</span>
             </div>
             <div class="payment-panel-body">
               <div class="form-stack" style="margin-top: 0;">
                 <div class="shop-chips" role="group" aria-label="UPI apps">
                   ${CFG.store.upiApps
-                    .map(
-                      (app) => `
+        .map(
+          (app) => `
                     <button type="button" class="chip-btn upi-app-chip ${meta.upiApp === app ? "is-active" : ""}" data-app="${escapeHtml(app)}">${escapeHtml(app)}</button>
                   `
-                    )
-                    .join("")}
+        )
+        .join("")}
                 </div>
                 <div class="field">
                   <label for="pay-upi-id" class="field-label">UPI ID</label>
                   <input id="pay-upi-id" type="text" class="input" placeholder="yourname@okhdfcbank" value="${escapeHtml(meta.upiId)}" autocomplete="off" />
                   <span class="field-error" id="err-pay-upi" aria-live="polite"></span>
                 </div>
-                <button type="button" id="btn-pay-upi" class="btn btn-primary btn-full">Pay ${totalLabel}</button>
-
-                <div class="upi-qr-demo">
-                  <div class="upi-qr-box">DEMO QR PLACEHOLDER</div>
-                  <span class="mono-label">SCAN WITH ANY UPI APP (DEMO ONLY — NO REAL CHARGE)</span>
-                </div>
+                <button type="button" id="btn-pay-upi" class="btn btn-primary btn-full">Continue · ${totalLabel}</button>
               </div>
             </div>
           </div>
 
-          <!-- 2. Netbanking -->
+          <!-- 3. Netbanking Preference -->
           <div class="payment-panel ${pm === "netbanking" ? "is-selected" : ""}" data-pm="netbanking">
             <div class="payment-panel-head">
               <label>
@@ -3557,62 +4191,24 @@
             <div class="payment-panel-body">
               <div class="bank-grid">
                 ${CFG.store.popularBanks
-                  .map(
-                    (bank) => `
+        .map(
+          (bank) => `
                   <button type="button" class="bank-tile ${meta.bank === bank ? "is-selected" : ""}" data-bank="${escapeHtml(bank)}">${escapeHtml(bank)}</button>
                 `
-                  )
-                  .join("")}
+        )
+        .join("")}
               </div>
               <div class="field" style="margin-bottom: 16px;">
                 <label for="pay-other-bank" class="field-label">Other banks</label>
                 <select id="pay-other-bank" class="select">
                   <option value="">Select another bank...</option>
                   ${CFG.store.otherBanks
-                    .map((b) => `<option value="${escapeHtml(b)}" ${meta.bank === b ? "selected" : ""}>${escapeHtml(b)}</option>`)
-                    .join("")}
+        .map((b) => `<option value="${escapeHtml(b)}" ${meta.bank === b ? "selected" : ""}>${escapeHtml(b)}</option>`)
+        .join("")}
                 </select>
                 <span class="field-error" id="err-pay-bank" aria-live="polite"></span>
               </div>
-              <button type="button" id="btn-pay-netbanking" class="btn btn-primary btn-full">Pay ${totalLabel}</button>
-            </div>
-          </div>
-
-          <!-- 3. Debit / Credit Card -->
-          <div class="payment-panel ${pm === "card" ? "is-selected" : ""}" data-pm="card">
-            <div class="payment-panel-head">
-              <label>
-                <input type="radio" name="paymentMethod" value="card" ${pm === "card" ? "checked" : ""} />
-                <span>Debit / Credit Card</span>
-              </label>
-              <span class="mono-label" id="card-network-badge">VISA · MC · RUPAY · AMEX</span>
-            </div>
-            <div class="payment-panel-body">
-              <form id="pay-card-form" class="form-stack" style="margin-top: 0;" novalidate>
-                <div class="field">
-                  <label for="cc-number" class="field-label">Card number</label>
-                  <input id="cc-number" type="text" class="input" inputmode="numeric" maxlength="23" placeholder="0000 0000 0000 0000" autocomplete="cc-number" />
-                  <span class="field-error" id="err-cc-number" aria-live="polite"></span>
-                </div>
-                <div class="field">
-                  <label for="cc-name" class="field-label">Name on card</label>
-                  <input id="cc-name" type="text" class="input" autocomplete="cc-name" />
-                  <span class="field-error" id="err-cc-name" aria-live="polite"></span>
-                </div>
-                <div class="form-row-2">
-                  <div class="field">
-                    <label for="cc-exp" class="field-label">Expiry (MM/YY)</label>
-                    <input id="cc-exp" type="text" class="input" inputmode="numeric" maxlength="5" placeholder="MM/YY" autocomplete="cc-exp" />
-                    <span class="field-error" id="err-cc-exp" aria-live="polite"></span>
-                  </div>
-                  <div class="field">
-                    <label for="cc-csc" class="field-label">CVV</label>
-                    <input id="cc-csc" type="password" class="input" inputmode="numeric" maxlength="4" placeholder="•••" autocomplete="cc-csc" />
-                    <span class="field-error" id="err-cc-csc" aria-live="polite"></span>
-                  </div>
-                </div>
-                <button type="submit" class="btn btn-primary btn-full">Pay ${totalLabel}</button>
-              </form>
+              <button type="button" id="btn-pay-netbanking" class="btn btn-primary btn-full">Continue · ${totalLabel}</button>
             </div>
           </div>
         </div>
@@ -3624,7 +4220,6 @@
       renderCheckoutPage();
     });
 
-    // Radio panel switching
     mount.querySelectorAll('input[name="paymentMethod"]').forEach((radio) => {
       radio.addEventListener("change", () => {
         STORE.saveCheckoutState({ paymentMethod: radio.value });
@@ -3632,18 +4227,15 @@
       });
     });
 
-    // UPI handlers
+    document.getElementById("btn-pay-studio").addEventListener("click", () => {
+      STORE.saveCheckoutState({ step: 3, paymentMethod: "studio" });
+      renderCheckoutPage();
+    });
+
     const upiInput = document.getElementById("pay-upi-id");
     mount.querySelectorAll(".upi-app-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
         const app = chip.getAttribute("data-app");
-        const hints = {
-          "Google Pay": "name@okaxis",
-          "PhonePe": "name@ybl",
-          "Paytm": "name@paytm",
-          "BHIM": "name@upi"
-        };
-        if (!upiInput.value.trim()) upiInput.placeholder = hints[app] || "name@bank";
         STORE.saveCheckoutState({ paymentMeta: { upiApp: app } });
         mount.querySelectorAll(".upi-app-chip").forEach((c) => c.classList.toggle("is-active", c === chip));
       });
@@ -3668,7 +4260,6 @@
       renderCheckoutPage();
     });
 
-    // Netbanking handlers
     const otherBankSel = document.getElementById("pay-other-bank");
     let chosenBank = meta.bank || "SBI";
 
@@ -3699,82 +4290,16 @@
       });
       renderCheckoutPage();
     });
-
-    // Card handlers (never persist raw card number, CVV, or expiry)
-    const ccNum = document.getElementById("cc-number");
-    const ccName = document.getElementById("cc-name");
-    const ccExp = document.getElementById("cc-exp");
-    const ccCsc = document.getElementById("cc-csc");
-    const netBadge = document.getElementById("card-network-badge");
-
-    ccNum.addEventListener("input", () => {
-      const digits = ccNum.value.replace(/\D/g, "").slice(0, 19);
-      ccNum.value = digits.replace(/(\d{4})(?=\d)/g, "$1 ");
-      const net = STORE.detectCardNetwork(digits);
-      netBadge.textContent = net || "CARD";
-      netBadge.classList.toggle("orange", Boolean(net));
-    });
-
-    ccExp.addEventListener("input", () => {
-      const digits = ccExp.value.replace(/\D/g, "").slice(0, 4);
-      ccExp.value = digits.length > 2 ? digits.slice(0, 2) + "/" + digits.slice(2) : digits;
-    });
-
-    document.getElementById("pay-card-form").addEventListener("submit", (e) => {
-      e.preventDefault();
-      const digits = ccNum.value.replace(/\D/g, "");
-      const network = STORE.detectCardNetwork(digits);
-      const expectedCvvLen = network === "AMEX" ? 4 : 3;
-      const cvvDigits = ccCsc.value.replace(/\D/g, "");
-
-      const checks = [
-        [ccNum, STORE.luhnCheck(digits), "err-cc-number", "ENTER A VALID CARD NUMBER"],
-        [ccName, ccName.value.trim().length >= 2, "err-cc-name", "ENTER THE NAME ON CARD"],
-        [ccExp, STORE.validateCardExpiry(ccExp.value), "err-cc-exp", "ENTER A VALID FUTURE EXPIRY (MM/YY)"],
-        [ccCsc, cvvDigits.length === expectedCvvLen, "err-cc-csc", `ENTER ${expectedCvvLen}-DIGIT CVV`]
-      ];
-
-      let firstBad = null;
-      for (const [el, ok, errId, msg] of checks) {
-        document.getElementById(errId).textContent = ok ? "" : msg;
-        el.classList.toggle("is-invalid", !ok);
-        if (!ok && !firstBad) firstBad = el;
-      }
-
-      if (firstBad) {
-        firstBad.focus();
-        return;
-      }
-
-      const last4 = digits.slice(-4);
-      // Immediately clear sensitive card fields from DOM
-      ccNum.value = "";
-      ccExp.value = "";
-      ccCsc.value = "";
-
-      STORE.saveCheckoutState({
-        step: 3,
-        paymentMethod: "card",
-        paymentMeta: {
-          cardLast4: last4,
-          cardNetwork: network || "CARD"
-        }
-      });
-      renderCheckoutPage();
-    });
   }
 
   function renderCheckoutStep3(mount, state, summary) {
     const d = state.details;
-    let methodLine = "UPI";
-    if (state.paymentMethod === "upi") methodLine = "UPI (" + (state.paymentMeta.upiId || "Demo") + ")";
+    let methodLine = "Pay at Studio / On Delivery";
+    if (state.paymentMethod === "upi") methodLine = "UPI (" + (state.paymentMeta.upiId || "Studio UPI") + ")";
     else if (state.paymentMethod === "netbanking") methodLine = "Netbanking (" + (state.paymentMeta.bank || "Bank") + ")";
-    else if (state.paymentMethod === "card") {
-      methodLine = "Card (" + (state.paymentMeta.cardNetwork || "Card") + " •••• " + (state.paymentMeta.cardLast4 || "XXXX") + ")";
-    }
 
     mount.innerHTML = `
-      <div class="enquiry-panel" id="chk-review-box">
+      <div class="order-card" id="chk-review-box">
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
           <h2 class="display-sub">03 — Review &amp; <span class="accent-word">confirm</span></h2>
           <button type="button" id="chk-back-2" class="text-link-orange">&larr; Change payment</button>
@@ -3782,42 +4307,42 @@
 
         <div class="hairline-list" style="margin-top: 20px;">
           <div style="padding: 14px 0; border-bottom: 1px solid var(--hairline);">
-            <span class="mono-label orange">DELIVERY DETAILS</span>
+            <span class="mono-label orange">BOOKING DETAILS</span>
             <p style="margin: 6px 0 0; color: var(--white);">
-              ${escapeHtml(d.name)} · +91 ${escapeHtml(d.mobile)} · ${escapeHtml(d.email)}<br />
-              ${escapeHtml(d.address1)}${d.address2 ? ", " + escapeHtml(d.address2) : ""}, ${escapeHtml(d.city)}, ${escapeHtml(d.state)} — ${escapeHtml(d.pin)}
-              ${d.gstin ? "<br />GSTIN: " + escapeHtml(d.gstin) : ""}
+              ${escapeHtml(d.name)} · +91 ${escapeHtml(d.mobile)}${d.email ? " · " + escapeHtml(d.email) : ""}
+              ${d.vehicle ? "<br />Vehicle: " + escapeHtml(d.vehicle) : ""}
+              ${d.deliveryMode === "delivery" && d.address1 ? "<br />" + escapeHtml(d.address1) + (d.address2 ? ", " + escapeHtml(d.address2) : "") + ", " + escapeHtml(d.city) + ", " + escapeHtml(d.state) + " — " + escapeHtml(d.pin) : "<br />Studio pickup &amp; fitting — Vijayawada"}
             </p>
           </div>
           <div style="padding: 14px 0; border-bottom: 1px solid var(--hairline);">
-            <span class="mono-label orange">PAYMENT METHOD</span>
+            <span class="mono-label orange">PAYMENT PREFERENCE</span>
             <p style="margin: 6px 0 0; color: var(--white);">${escapeHtml(methodLine)}</p>
           </div>
           <div style="padding: 14px 0; border-bottom: 1px solid var(--hairline);">
             <span class="mono-label orange">ITEMS (${summary.itemCount})</span>
             ${summary.items
-              .map(
-                (i) => `
+        .map(
+          (i) => `
               <div style="display:flex; justify-content:space-between; margin-top:8px; color:var(--white); font-size:14px;">
                 <span>${escapeHtml(i.name)} &times; ${i.qty}</span>
-                <span class="mono-label" style="color:var(--white);">${STORE.formatINR(i.lineTotalPaise)}</span>
+                <span class="mono-label" style="color:var(--white);">${STORE.formatINR(i.lineTotalPaise + i.lineFittingPaise)}</span>
               </div>
             `
-              )
-              .join("")}
+        )
+        .join("")}
           </div>
         </div>
 
         <div class="form-stack">
           <label class="checkbox-row">
             <input type="checkbox" id="chk-terms" />
-            <span>I accept the ROYAL CAR ACCESSORIES terms of sale and 7-day unused accessory return policy.</span>
+            <span>I accept the ROYAL CAR ACCESSORIES booking terms and studio fitting schedule.</span>
           </label>
           <span class="field-error" id="err-chk-terms" aria-live="polite"></span>
 
           <div id="chk-process-status" aria-live="polite"></div>
 
-          <button type="button" id="btn-place-order" class="btn btn-primary btn-full">Place order · ${STORE.formatINR(summary.totalPaise)}</button>
+          <button type="button" id="btn-place-order" class="btn btn-primary btn-full">Confirm Booking · ${STORE.formatINR(summary.totalPaise)}</button>
         </div>
       </div>
     `;
@@ -3832,108 +4357,116 @@
     const errTerms = document.getElementById("err-chk-terms");
     const statusBox = document.getElementById("chk-process-status");
 
-    async function processOrder(simulateFailure = CFG.store.DEMO_SIMULATE_FAILURE) {
+    placeBtn.addEventListener("click", async () => {
       if (!termsChk.checked) {
-        errTerms.textContent = "PLEASE ACCEPT THE TERMS AND RETURN POLICY";
+        errTerms.textContent = "PLEASE ACCEPT THE BOOKING TERMS";
         termsChk.focus();
         return;
       }
       errTerms.textContent = "";
       placeBtn.disabled = true;
+      statusBox.innerHTML = `<div class="inline-banner is-orange">SUBMITTING BOOKING TO STUDIO...</div>`;
 
-      if (CFG.store.PAYMENT_MODE === "live") {
-        statusBox.innerHTML = `<div class="inline-banner is-orange">CONNECTING TO PAYMENT GATEWAY...</div>`;
-        const liveRes = await STORE.startRealPayment({ state, summary });
-        if (!liveRes.ok) {
-          statusBox.innerHTML = `<div class="inline-banner is-error">${escapeHtml(liveRes.error)}</div>`;
-          placeBtn.disabled = false;
-        }
-        return;
-      }
-
-      statusBox.innerHTML = `<div class="inline-banner is-orange">PROCESSING DEMO PAYMENT — PLEASE WAIT...</div>`;
-      await new Promise((r) => window.setTimeout(r, CFG.store.DEMO_PROCESSING_MS));
-
-      if (simulateFailure) {
-        statusBox.innerHTML = `
-          <div class="inline-banner is-error" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
-            <span>DEMO PAYMENT DECLINED — TEST FAILURE STATE.</span>
-            <button type="button" id="btn-retry-pay" class="btn btn-primary btn-sm">Try again</button>
-          </div>
-        `;
+      const res = await STORE.placeOrder(state);
+      if (!res.ok) {
+        statusBox.innerHTML = `<div class="inline-banner is-error">${escapeHtml(res.error || "COULD NOT PLACE BOOKING.")}</div>`;
         placeBtn.disabled = false;
-        document.getElementById("btn-retry-pay").addEventListener("click", () => processOrder(false));
         return;
       }
 
-      const order = STORE.createOrder(state);
       updateCartBadges();
-      if (order) {
-        window.location.hash = "#/order/" + order.id;
-      }
-    }
-
-    placeBtn.addEventListener("click", () => processOrder(CFG.store.DEMO_SIMULATE_FAILURE));
+      window.location.hash = "#/order/" + encodeURIComponent(res.order.code);
+    });
   }
 
-  // ---- Order Confirmation & Printable Invoice (#/order/<id>) ----
-  function renderOrderPage(orderId) {
-    const order = STORE.getOrderById(orderId);
-    if (!order) {
-      appEl.innerHTML = `
-        <div class="store-page">
-          <div class="container">
-            ${renderBackBarHtml("#/shop")}
-            <h1 class="display-store" data-page-heading tabindex="-1">Order not <span class="accent-word">found</span></h1>
-            <p class="body-copy" style="margin: 16px 0 24px;">We could not find order ${escapeHtml(orderId)} in this browser.</p>
-            <a href="#/shop" class="btn btn-primary">Continue shopping</a>
-          </div>
+  // ---- Order Confirmation & Printable Invoice (#/order/<code>) ----
+  function renderOrderPage(orderCode) {
+    appEl.innerHTML = `
+      <div class="store-page">
+        <div class="container">
+          ${renderBackBarHtml("#/shop")}
+          <div class="inline-banner">FETCHING BOOKING ${escapeHtml(orderCode)}...</div>
         </div>
-      `;
-      return;
-    }
+      </div>
+    `;
 
-    const firstName = (order.address.name || "Customer").split(/\s+/)[0];
-    const waOrderMsg = "Hi ROYAL CAR ACCESSORIES, regarding my order " + order.id + ".";
+    STORE.fetchOrderByCode(orderCode)
+      .then((order) => {
+        if (currentRoute !== "order" && currentRoute !== "booking") return;
+        if (!order) {
+          appEl.innerHTML = `
+            <div class="store-page">
+              <div class="container">
+                ${renderBackBarHtml("#/shop")}
+                <h1 class="display-store" data-page-heading tabindex="-1">Booking not <span class="accent-word">found</span></h1>
+                <p class="body-copy" style="margin: 16px 0 24px;">We could not find booking ${escapeHtml(orderCode)}.</p>
+                <a href="#/shop" class="btn btn-primary">Continue shopping</a>
+              </div>
+            </div>
+          `;
+          return;
+        }
+        renderOrderDetailView(order);
+      })
+      .catch((err) => {
+        if (currentRoute !== "order" && currentRoute !== "booking") return;
+        appEl.innerHTML = `
+          <div class="store-page">
+            <div class="container">
+              ${renderBackBarHtml("#/shop")}
+              <h1 class="display-store" data-page-heading tabindex="-1">Booking not <span class="accent-word">found</span></h1>
+              <div class="inline-banner is-error" style="margin: 16px 0 24px;">${escapeHtml((err && err.message) || "Could not load booking.")}</div>
+              <a href="#/shop" class="btn btn-primary">Continue shopping</a>
+            </div>
+          </div>
+        `;
+      });
+  }
+
+  function renderOrderDetailView(order) {
+    const firstName = (order.name || "Customer").split(/\s+/)[0];
+    const waOrderMsg = "Hi ROYAL CAR ACCESSORIES, regarding my booking " + order.code + ".";
+    const gstIncludedPaise = Math.round((order.total * (CFG.store.gstRate || 0.18)) / (1 + (CFG.store.gstRate || 0.18)));
 
     appEl.innerHTML = `
       <div class="store-page">
         <div class="container">
           ${renderBackBarHtml("#/shop")}
           <div class="order-card" style="max-width: 820px;">
-            <img src="${escapeHtml(CFG.brand.logoPath)}" alt="ROYAL CAR ACCESSORIES" style="max-width: 120px; width: auto; height: auto; max-height: 72px; object-fit: contain; margin-bottom: 18px;" />
-            <span class="mono-label orange">ORDER ${escapeHtml(order.status.toUpperCase())}</span>
+            <img src="${escapeHtml(CFG.brand.logoPath)}" alt="RACEX — Royal Accessories" style="max-width: 230px; width: 100%; height: auto; object-fit: contain; margin-bottom: 18px;" />
+            <span class="mono-label orange">BOOKING ${escapeHtml(String(order.status || "NEW").toUpperCase())}</span>
             <h1 class="display-store" data-page-heading tabindex="-1" style="margin-top: 8px;">Thank you, <span class="accent-word">${escapeHtml(firstName)}</span></h1>
-            <p class="mono-label" style="margin-top: 12px; color: var(--white);">ORDER ID: ${escapeHtml(order.id)} · ${new Date(order.createdAt).toLocaleString("en-IN")}</p>
+            <p class="mono-label" style="margin-top: 12px; color: var(--white);">BOOKING CODE: ${escapeHtml(order.code)} · ${new Date(order.createdAt).toLocaleString("en-IN")}</p>
+            ${order.vehicle ? `<p class="mono-label" style="margin-top: 6px;">VEHICLE: ${escapeHtml(order.vehicle)}</p>` : ""}
 
             <div class="hairline-list" style="margin-top: 24px;">
               ${order.items
-                .map(
-                  (i) => `
-                <div style="display:flex; justify-content:space-between; padding:12px 0; border-bottom:1px solid var(--hairline); color:var(--white);">
-                  <span>${escapeHtml(i.name)} &times; ${i.qty}</span>
-                  <span class="mono-label" style="color:var(--white);">${STORE.formatINR(i.lineTotalPaise)}</span>
+        .map(
+          (i) => `
+                <div style="display:flex; justify-content:space-between; padding:12px 0; border-bottom:1px solid var(--hairline); color:var(--white); gap: 12px;">
+                  <span>
+                    ${escapeHtml(i.name)} &times; ${i.quantity}
+                    ${i.fittingCharge > 0 ? `<br /><span class="mono-label" style="font-size:10px;">Fitting: ${STORE.formatINR(i.fittingCharge * i.quantity)}</span>` : ""}
+                  </span>
+                  <span class="mono-label" style="color:var(--white);">${STORE.formatINR((i.price + i.fittingCharge) * i.quantity)}</span>
                 </div>
               `
-                )
-                .join("")}
+        )
+        .join("")}
             </div>
 
             <div class="summary-lines" style="margin-top: 16px;">
-              <div class="summary-line"><span>Subtotal</span><span>${STORE.formatINR(order.subtotalPaise)}</span></div>
-              ${
-                order.discountPaise > 0
-                  ? `<div class="summary-line" style="color: var(--ok);"><span>Coupon (${escapeHtml(order.couponUsed)})</span><span>-${STORE.formatINR(order.discountPaise)}</span></div>`
-                  : ""
-              }
-              <div class="summary-line"><span>Delivery</span><span>${order.deliveryPaise === 0 ? "FREE" : STORE.formatINR(order.deliveryPaise)}</span></div>
-              <div class="summary-line"><span>GST (incl. 18% GST)</span><span>${STORE.formatINR(order.gstIncludedPaise)}</span></div>
-              <div class="summary-line total"><span>Total Paid (${escapeHtml(order.paymentMethod)})</span><span>${STORE.formatINR(order.totalPaise)}</span></div>
+              <div class="summary-line"><span>Items Subtotal</span><span>${STORE.formatINR(order.subtotal)}</span></div>
+              <div class="summary-line"><span>Studio Fitting</span><span>${order.fitting > 0 ? STORE.formatINR(order.fitting) : "INCLUDED"}</span></div>
+              <div class="summary-line"><span>GST (incl. 18% GST)</span><span>${STORE.formatINR(gstIncludedPaise)}</span></div>
+              <div class="summary-line total"><span>Total Quote</span><span>${STORE.formatINR(order.total)}</span></div>
             </div>
 
+            ${order.notes ? `<p class="body-copy" style="margin-top: 14px; font-size: 13px;">Notes: ${escapeHtml(order.notes)}</p>` : ""}
+
             <div style="display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px;">
-              <button type="button" id="btn-download-invoice" class="btn btn-primary">Download invoice</button>
-              <a href="${escapeHtml(whatsappUrl(waOrderMsg))}" target="_blank" rel="noopener noreferrer" class="btn btn-outline-orange">Chat on WhatsApp about this order</a>
+              <button type="button" id="btn-download-invoice" class="btn btn-primary">Print / Save Quote</button>
+              <a href="${escapeHtml(whatsappUrl(waOrderMsg))}" target="_blank" rel="noopener noreferrer" class="btn btn-outline-orange">Chat on WhatsApp about this booking</a>
               <a href="#/shop" class="btn btn-ghost">Continue shopping</a>
             </div>
           </div>
@@ -3946,56 +4479,448 @@
       invMount.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #000; padding-bottom:14px;">
           <div>
+            <img src="${escapeHtml(CFG.brand.logoPath)}" alt="RACEX — Royal Accessories" style="width:180px; height:auto; display:block; margin-bottom:8px;" />
             <h1 style="margin:0; font-size:22px;">ROYAL CAR ACCESSORIES</h1>
             <p style="margin:4px 0 0; font-size:12px;">${escapeHtml(CFG.contact.address)}</p>
-            <p style="margin:2px 0 0; font-size:12px;">Phone: ${escapeHtml(CFG.contact.phoneDisplay)}${CFG.contact.email ? " · Email: " + escapeHtml(CFG.contact.email) : ""}</p>
+            <p style="margin:2px 0 0; font-size:12px;">Phone: ${escapeHtml(CFG.contact.phoneDisplay)}</p>
           </div>
           <div style="text-align:right;">
-            <strong>TAX INVOICE (DEMO)</strong><br />
-            Order ID: ${escapeHtml(order.id)}<br />
+            <strong>BOOKING SUMMARY</strong><br />
+            Code: ${escapeHtml(order.code)}<br />
+            Status: ${escapeHtml(order.status)}<br />
             Date: ${new Date(order.createdAt).toLocaleDateString("en-IN")}
           </div>
         </div>
         <p style="margin-top:14px; font-size:13px;">
-          <strong>Billed To:</strong> ${escapeHtml(order.address.name)} (+91 ${escapeHtml(order.address.mobile)})<br />
-          ${escapeHtml(order.address.address1)}${order.address.address2 ? ", " + escapeHtml(order.address.address2) : ""}, ${escapeHtml(order.address.city)}, ${escapeHtml(order.address.state)} - ${escapeHtml(order.address.pin)}
-          ${order.address.gstin ? "<br />GSTIN: " + escapeHtml(order.address.gstin) : ""}
+          <strong>Customer:</strong> ${escapeHtml(order.name)} (${escapeHtml(order.phone)})<br />
+          ${order.email ? "Email: " + escapeHtml(order.email) + "<br />" : ""}
+          ${order.vehicle ? "Vehicle: " + escapeHtml(order.vehicle) + "<br />" : ""}
+          ${order.notes ? "Notes: " + escapeHtml(order.notes) : ""}
         </p>
         <table class="inv-table">
           <thead>
-            <tr><th>Item</th><th>Qty</th><th>Unit Price</th><th>Total</th></tr>
+            <tr><th>Item</th><th>Qty</th><th>Unit Price</th><th>Fitting</th><th>Total</th></tr>
           </thead>
           <tbody>
             ${order.items
-              .map(
-                (i) => `
+          .map(
+            (i) => `
               <tr>
                 <td>${escapeHtml(i.name)}</td>
-                <td>${i.qty}</td>
-                <td>${STORE.formatINR(i.pricePaise)}</td>
-                <td>${STORE.formatINR(i.lineTotalPaise)}</td>
+                <td>${i.quantity}</td>
+                <td>${STORE.formatINR(i.price)}</td>
+                <td>${STORE.formatINR(i.fittingCharge * i.quantity)}</td>
+                <td>${STORE.formatINR((i.price + i.fittingCharge) * i.quantity)}</td>
               </tr>`
-              )
-              .join("")}
+          )
+          .join("")}
           </tbody>
         </table>
         <p style="text-align:right; font-size:14px;">
-          Subtotal: ${STORE.formatINR(order.subtotalPaise)}<br />
-          ${order.discountPaise > 0 ? "Discount (" + escapeHtml(order.couponUsed) + "): -" + STORE.formatINR(order.discountPaise) + "<br />" : ""}
-          Delivery: ${order.deliveryPaise === 0 ? "FREE" : STORE.formatINR(order.deliveryPaise)}<br />
-          Included 18% GST: ${STORE.formatINR(order.gstIncludedPaise)}<br />
-          <strong>Total: ${STORE.formatINR(order.totalPaise)}</strong><br />
-          Payment: ${escapeHtml(order.paymentMethod)}
+          Subtotal: ${STORE.formatINR(order.subtotal)}<br />
+          Fitting: ${STORE.formatINR(order.fitting)}<br />
+          Included 18% GST: ${STORE.formatINR(gstIncludedPaise)}<br />
+          <strong>Total: ${STORE.formatINR(order.total)}</strong>
         </p>
       `;
       window.print();
     });
   }
 
+  // ---- Admin Console (#/admin) ----
+  const adminUiState = { tab: "overview", editingProductId: null };
+
+  function renderAdminPage() {
+    if (!STORE.auth.isSessionChecked()) {
+      appEl.innerHTML = `
+        <div class="store-page">
+          <div class="container">
+            ${renderBackBarHtml("#/")}
+            <div class="inline-banner">VERIFYING ADMIN SESSION...</div>
+          </div>
+        </div>
+      `;
+      STORE.auth.refreshSession().then(() => {
+        updateAuthLinks();
+        if (currentRoute === "admin") renderAdminPage();
+      });
+      return;
+    }
+
+    const user = STORE.auth.getUser();
+    if (!user) {
+      postLoginRedirect = "#/admin";
+      window.location.hash = "#/login";
+      return;
+    }
+
+    if (!STORE.auth.isStaff()) {
+      appEl.innerHTML = `
+        <div class="store-page">
+          <div class="container">
+            ${renderBackBarHtml("#/account")}
+            <div class="order-card" style="max-width: 560px;">
+              <span class="mono-label orange">ACCESS DENIED</span>
+              <h1 class="display-sub" data-page-heading tabindex="-1" style="margin-top:8px;">Staff permission required</h1>
+              <p class="body-copy" style="margin: 12px 0 20px;">Signed in as ${escapeHtml(user.email)} (${escapeHtml(user.role)}). Only ADMIN or STAFF accounts can access the studio console.</p>
+              <a href="#/account" class="btn btn-primary">Back to Account</a>
+            </div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    appEl.innerHTML = `
+      <div class="store-page">
+        <div class="container">
+          ${renderBackBarHtml("#/account")}
+          <div style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:16px; margin-bottom:24px;">
+            <div>
+              <span class="mono-label orange">STUDIO ADMIN CONSOLE · ${escapeHtml(user.role)}</span>
+              <h1 class="display-store" data-page-heading tabindex="-1">Royal <span class="accent-word">Operations</span></h1>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="chip-btn admin-tab-btn ${adminUiState.tab === "overview" ? "is-active" : ""}" data-tab="overview">Overview</button>
+              <button type="button" class="chip-btn admin-tab-btn ${adminUiState.tab === "products" ? "is-active" : ""}" data-tab="products">Products</button>
+              <button type="button" class="chip-btn admin-tab-btn ${adminUiState.tab === "orders" ? "is-active" : ""}" data-tab="orders">Orders</button>
+              <button type="button" class="chip-btn admin-tab-btn ${adminUiState.tab === "enquiries" ? "is-active" : ""}" data-tab="enquiries">Enquiries</button>
+            </div>
+          </div>
+
+          <div id="admin-mount">
+            <div class="inline-banner">LOADING STUDIO DATA...</div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    appEl.querySelectorAll(".admin-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        adminUiState.tab = btn.getAttribute("data-tab") || "overview";
+        adminUiState.editingProductId = null;
+        renderAdminPage();
+      });
+    });
+
+    const mount = document.getElementById("admin-mount");
+    if (adminUiState.tab === "overview") loadAdminOverview(mount);
+    else if (adminUiState.tab === "products") loadAdminProducts(mount);
+    else if (adminUiState.tab === "orders") loadAdminOrders(mount);
+    else if (adminUiState.tab === "enquiries") loadAdminEnquiries(mount);
+  }
+
+  async function loadAdminOverview(mount) {
+    try {
+      const summary = await API.admin.summary();
+      if (currentRoute !== "admin" || adminUiState.tab !== "overview") return;
+      mount.innerHTML = `
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:16px;">
+          <div class="order-card">
+            <span class="mono-label orange">PUBLISHED PRODUCTS</span>
+            <p class="display-sub" style="margin:10px 0 4px;">${summary.products.published}</p>
+            <span class="mono-label">${summary.products.draft} draft · ${summary.products.archived} archived</span>
+          </div>
+          <div class="order-card">
+            <span class="mono-label orange">BOOKINGS</span>
+            <p class="display-sub" style="margin:10px 0 4px;">${summary.orders.total}</p>
+            <span class="mono-label">${summary.orders.new} new · Pipeline ${STORE.formatINR(summary.orders.value)}</span>
+          </div>
+          <div class="order-card">
+            <span class="mono-label orange">ENQUIRIES</span>
+            <p class="display-sub" style="margin:10px 0 4px;">${summary.enquiries.total}</p>
+            <span class="mono-label">${summary.enquiries.new} new · ${summary.enquiries.byStatus.CONTACTED} contacted</span>
+          </div>
+        </div>
+      `;
+    } catch (err) {
+      mount.innerHTML = `<div class="inline-banner is-error">${escapeHtml((err && err.message) || "Could not load summary.")}</div>`;
+    }
+  }
+
+  async function loadAdminProducts(mount) {
+    try {
+      const res = await API.admin.products.list({ take: 100 });
+      if (currentRoute !== "admin" || adminUiState.tab !== "products") return;
+      const products = res.products || [];
+      const editing = adminUiState.editingProductId
+        ? products.find((p) => p.id === adminUiState.editingProductId) || null
+        : null;
+
+      mount.innerHTML = `
+        <div style="display:grid; grid-template-columns: minmax(0, 1fr); gap:24px;">
+          <form id="admin-product-form" class="order-card" novalidate>
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <h2 class="display-sub">${editing ? "Edit product" : "Add product"}</h2>
+              ${editing ? `<button type="button" id="adm-cancel-edit" class="btn btn-ghost btn-sm">Cancel edit</button>` : ""}
+            </div>
+            <div class="form-stack">
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="adm-p-name" class="field-label">Product name</label>
+                  <input id="adm-p-name" type="text" class="input" required value="${escapeHtml(editing ? editing.name : "")}" />
+                </div>
+                <div class="field">
+                  <label for="adm-p-cat" class="field-label">Category</label>
+                  <input id="adm-p-cat" type="text" class="input" placeholder="e.g. Wheels & Tyres" value="${escapeHtml(editing && editing.category ? editing.category : "")}" />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="adm-p-price" class="field-label">Price (Rupees)</label>
+                  <input id="adm-p-price" type="number" min="0" step="1" class="input" required value="${editing ? Math.round(editing.price / 100) : ""}" />
+                </div>
+                <div class="field">
+                  <label for="adm-p-fitting" class="field-label">Fitting Charge (Rupees)</label>
+                  <input id="adm-p-fitting" type="number" min="0" step="1" class="input" value="${editing ? Math.round(editing.fittingCharge / 100) : 0}" />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="adm-p-stock" class="field-label">Stock</label>
+                  <input id="adm-p-stock" type="number" min="0" step="1" class="input" value="${editing ? editing.stock : 5}" />
+                </div>
+                <div class="field">
+                  <label for="adm-p-status" class="field-label">Status</label>
+                  <select id="adm-p-status" class="select">
+                    <option value="DRAFT" ${editing && editing.status === "DRAFT" ? "selected" : ""}>DRAFT</option>
+                    <option value="PUBLISHED" ${!editing || editing.status === "PUBLISHED" ? "selected" : ""}>PUBLISHED</option>
+                    <option value="ARCHIVED" ${editing && editing.status === "ARCHIVED" ? "selected" : ""}>ARCHIVED</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="adm-p-summary" class="field-label">Summary</label>
+                <input id="adm-p-summary" type="text" class="input" value="${escapeHtml(editing && editing.summary ? editing.summary : "")}" />
+              </div>
+              <div class="field">
+                <label for="adm-p-desc" class="field-label">Description</label>
+                <textarea id="adm-p-desc" class="textarea">${escapeHtml(editing && editing.description ? editing.description : "")}</textarea>
+              </div>
+              <div class="field">
+                <label for="adm-p-files" class="field-label">Upload images (Supabase Storage)</label>
+                <input id="adm-p-files" type="file" accept="image/*" multiple class="input" />
+                <span class="field-hint">${editing && editing.images && editing.images.length ? editing.images.length + " image(s) currently attached" : "Optional — requires Supabase Storage keys in backend/.env"}</span>
+              </div>
+              <div id="adm-p-status-msg" aria-live="polite"></div>
+              <button type="submit" id="adm-p-submit" class="btn btn-primary">${editing ? "Save Changes" : "Create Product"}</button>
+            </div>
+          </form>
+
+          <div class="order-card">
+            <span class="mono-label orange">CATALOGUE (${products.length})</span>
+            <div class="hairline-list" style="margin-top: 12px;">
+              ${products
+          .map(
+            (p) => `
+                <div style="padding: 14px 0; border-bottom:1px solid var(--hairline); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+                  <div>
+                    <span class="mono-label orange">${escapeHtml(p.status)} · ${escapeHtml(p.category || "Uncategorized")}</span>
+                    <p style="margin:4px 0; color:var(--white); font-weight:500;">${escapeHtml(p.name)}</p>
+                    <span class="mono-label">${STORE.formatINR(p.price)} · Fitting ${STORE.formatINR(p.fittingCharge)} · Stock ${p.stock}</span>
+                  </div>
+                  <div style="display:flex; gap:8px;">
+                    <button type="button" class="btn btn-ghost btn-sm adm-edit-prod" data-id="${escapeHtml(p.id)}">Edit</button>
+                    <button type="button" class="btn btn-ghost btn-sm adm-del-prod" data-id="${escapeHtml(p.id)}" data-name="${escapeHtml(p.name)}">Delete</button>
+                  </div>
+                </div>`
+          )
+          .join("")}
+            </div>
+          </div>
+        </div>
+      `;
+
+      const cancelBtn = document.getElementById("adm-cancel-edit");
+      if (cancelBtn) {
+        cancelBtn.addEventListener("click", () => {
+          adminUiState.editingProductId = null;
+          loadAdminProducts(mount);
+        });
+      }
+
+      mount.querySelectorAll(".adm-edit-prod").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          adminUiState.editingProductId = btn.getAttribute("data-id");
+          loadAdminProducts(mount);
+        });
+      });
+
+      mount.querySelectorAll(".adm-del-prod").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const id = btn.getAttribute("data-id");
+          const name = btn.getAttribute("data-name");
+          if (!window.confirm("Delete product \"" + name + "\"?")) return;
+          try {
+            await API.admin.products.remove(id);
+            await STORE.loadProducts(true).catch(() => { });
+            loadAdminProducts(mount);
+          } catch (err) {
+            window.alert((err && err.message) || "Delete failed.");
+          }
+        });
+      });
+
+      document.getElementById("admin-product-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msgBox = document.getElementById("adm-p-status-msg");
+        const submitBtn = document.getElementById("adm-p-submit");
+        const filesInput = document.getElementById("adm-p-files");
+
+        submitBtn.disabled = true;
+        msgBox.innerHTML = `<div class="inline-banner is-orange">SAVING PRODUCT...</div>`;
+
+        try {
+          let uploadedUrls = editing && Array.isArray(editing.images) ? editing.images.filter((u) => /^https?:\/\//i.test(u)) : [];
+          if (filesInput.files && filesInput.files.length > 0) {
+            const upRes = await API.admin.uploads.upload(filesInput.files, "products");
+            const newUrls = (upRes.images || []).map((img) => img.url).filter(Boolean);
+            uploadedUrls = [...uploadedUrls, ...newUrls].slice(0, 8);
+          }
+
+          const payload = {
+            name: document.getElementById("adm-p-name").value.trim(),
+            price: Math.round(Number(document.getElementById("adm-p-price").value || 0) * 100),
+            fittingCharge: Math.round(Number(document.getElementById("adm-p-fitting").value || 0) * 100),
+            stock: parseInt(document.getElementById("adm-p-stock").value || "0", 10),
+            status: document.getElementById("adm-p-status").value,
+            ...(document.getElementById("adm-p-cat").value.trim() ? { category: document.getElementById("adm-p-cat").value.trim() } : {}),
+            ...(document.getElementById("adm-p-summary").value.trim() ? { summary: document.getElementById("adm-p-summary").value.trim() } : {}),
+            ...(document.getElementById("adm-p-desc").value.trim() ? { description: document.getElementById("adm-p-desc").value.trim() } : {}),
+            ...(uploadedUrls.length > 0 ? { images: uploadedUrls } : {})
+          };
+
+          if (editing) {
+            await API.admin.products.update(editing.id, payload);
+            adminUiState.editingProductId = null;
+          } else {
+            await API.admin.products.create(payload);
+          }
+          await STORE.loadProducts(true).catch(() => { });
+          loadAdminProducts(mount);
+        } catch (err) {
+          msgBox.innerHTML = `<div class="inline-banner is-error">${escapeHtml((err && err.message) || "Save failed.")}</div>`;
+          submitBtn.disabled = false;
+        }
+      });
+    } catch (err) {
+      mount.innerHTML = `<div class="inline-banner is-error">${escapeHtml((err && err.message) || "Could not load products.")}</div>`;
+    }
+  }
+
+  async function loadAdminOrders(mount) {
+    const statuses = ["NEW", "CONFIRMED", "READY", "COMPLETED", "CANCELLED"];
+    try {
+      const res = await API.admin.orders.list({ take: 100 });
+      if (currentRoute !== "admin" || adminUiState.tab !== "orders") return;
+      const orders = res.orders || [];
+      mount.innerHTML = `
+        <div class="order-card">
+          <span class="mono-label orange">BOOKING QUEUE (${orders.length})</span>
+          ${orders.length === 0
+          ? `<p class="body-copy" style="margin-top: 12px;">No bookings yet.</p>`
+          : `<div class="hairline-list" style="margin-top: 12px;">
+                   ${orders
+            .map(
+              (o) => `
+                     <div style="padding: 16px 0; border-bottom:1px solid var(--hairline); display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px;">
+                       <div>
+                         <span class="mono-label orange">${escapeHtml(o.code)} · ${new Date(o.createdAt).toLocaleString("en-IN")}</span>
+                         <p style="margin:4px 0; color:var(--white);">${escapeHtml(o.name)} (${escapeHtml(o.phone)})${o.vehicle ? " · " + escapeHtml(o.vehicle) : ""}</p>
+                         <span class="mono-label">${o.items.length} item(s) · Total ${STORE.formatINR(o.total)}</span>
+                         ${o.notes ? `<p class="body-copy" style="margin:6px 0 0; font-size:12px;">${escapeHtml(o.notes)}</p>` : ""}
+                       </div>
+                       <div style="display:flex; gap:8px; align-items:center;">
+                         <select class="select adm-order-status" data-id="${escapeHtml(o.id)}" style="min-width: 150px;">
+                           ${statuses.map((st) => `<option value="${st}" ${o.status === st ? "selected" : ""}>${st}</option>`).join("")}
+                         </select>
+                         <a href="#/order/${escapeHtml(o.code)}" class="btn btn-ghost btn-sm">View</a>
+                       </div>
+                     </div>`
+            )
+            .join("")}
+                 </div>`
+        }
+        </div>
+      `;
+
+      mount.querySelectorAll(".adm-order-status").forEach((sel) => {
+        sel.addEventListener("change", async () => {
+          const id = sel.getAttribute("data-id");
+          sel.disabled = true;
+          try {
+            await API.admin.orders.updateStatus(id, sel.value);
+            showCartToast("Booking status updated to " + sel.value);
+          } catch (err) {
+            showCartToast((err && err.message) || "Status update failed", true);
+          } finally {
+            sel.disabled = false;
+          }
+        });
+      });
+    } catch (err) {
+      mount.innerHTML = `<div class="inline-banner is-error">${escapeHtml((err && err.message) || "Could not load orders.")}</div>`;
+    }
+  }
+
+  async function loadAdminEnquiries(mount) {
+    const statuses = ["NEW", "CONTACTED", "QUOTED", "WON", "LOST"];
+    try {
+      const res = await API.admin.enquiries.list({ take: 100 });
+      if (currentRoute !== "admin" || adminUiState.tab !== "enquiries") return;
+      const enquiries = res.enquiries || [];
+      mount.innerHTML = `
+        <div class="order-card">
+          <span class="mono-label orange">SERVICE ENQUIRIES (${enquiries.length})</span>
+          ${enquiries.length === 0
+          ? `<p class="body-copy" style="margin-top: 12px;">No enquiries yet.</p>`
+          : `<div class="hairline-list" style="margin-top: 12px;">
+                   ${enquiries
+            .map(
+              (enq) => `
+                     <div style="padding: 16px 0; border-bottom:1px solid var(--hairline); display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px;">
+                       <div style="max-width: 600px;">
+                         <span class="mono-label orange">${escapeHtml(enq.service)} · ${new Date(enq.createdAt).toLocaleString("en-IN")}</span>
+                         <p style="margin:4px 0; color:var(--white);">${escapeHtml(enq.name)} (${escapeHtml(enq.phone)})${enq.vehicle ? " · " + escapeHtml(enq.vehicle) : ""}</p>
+                         ${enq.requirement ? `<p class="body-copy" style="margin:4px 0 0; font-size:13px;">${escapeHtml(enq.requirement)}</p>` : ""}
+                       </div>
+                       <div style="display:flex; gap:8px; align-items:center;">
+                         <select class="select adm-enq-status" data-id="${escapeHtml(enq.id)}" style="min-width: 150px;">
+                           ${statuses.map((st) => `<option value="${st}" ${enq.status === st ? "selected" : ""}>${st}</option>`).join("")}
+                         </select>
+                       </div>
+                     </div>`
+            )
+            .join("")}
+                 </div>`
+        }
+        </div>
+      `;
+
+      mount.querySelectorAll(".adm-enq-status").forEach((sel) => {
+        sel.addEventListener("change", async () => {
+          const id = sel.getAttribute("data-id");
+          sel.disabled = true;
+          try {
+            await API.admin.enquiries.update(id, { status: sel.value });
+            showCartToast("Enquiry updated to " + sel.value);
+          } catch (err) {
+            showCartToast((err && err.message) || "Enquiry update failed", true);
+          } finally {
+            sel.disabled = false;
+          }
+        });
+      });
+    } catch (err) {
+      mount.innerHTML = `<div class="inline-banner is-error">${escapeHtml((err && err.message) || "Could not load enquiries.")}</div>`;
+    }
+  }
+
   // ---- Router ----
   function resolveRoute() {
     const raw = window.location.hash || "#/";
-    const path = raw.replace(/^#/, "") || "/";
+    const rawWithoutQuery = raw.split("?")[0];
+    const path = rawWithoutQuery.replace(/^#/, "") || "/";
     const parts = path.split("/").filter(Boolean);
 
     let restoreEntry = null;
@@ -4023,7 +4948,7 @@
         activeHistoryIdx = navHistoryStack.length;
         try {
           window.history.replaceState({ hc: activeHistoryIdx }, "", window.location.href);
-        } catch {}
+        } catch { }
       }
       activeHash = raw;
     }
@@ -4053,10 +4978,14 @@
         if (targetEl) {
           window.requestAnimationFrame(() => scrollToWithNavOffset(targetEl));
         }
+      } else if (pendingHeroFinalJump) {
+        pendingHeroFinalJump = false;
+        window.requestAnimationFrame(() => scrollToHeroFinalFrame());
       } else {
         window.scrollTo({ top: 0, behavior: reducedMotionQuery.matches ? "auto" : "smooth" });
       }
       syncNavScrollState();
+      syncNavActiveLinks(path);
       return;
     }
 
@@ -4079,6 +5008,9 @@
         if (targetEl) {
           window.requestAnimationFrame(() => scrollToWithNavOffset(targetEl));
         }
+      } else if (pendingHeroFinalJump) {
+        pendingHeroFinalJump = false;
+        window.requestAnimationFrame(() => scrollToHeroFinalFrame());
       } else {
         window.scrollTo(0, 0);
       }
@@ -4092,13 +5024,16 @@
 
       if (parts[0] === "shop" || parts[0] === "products") {
         renderShopPage();
+      } else if (parts[0] === "seat-covers") {
+        renderSeatCoversCollectionPage(parts[1] || "honda", parts[2] || "");
       } else if (parts[0] === "product" && parts[1]) renderProductPage(parts[1]);
       else if (parts[0] === "cart") renderCartPage();
       else if (parts[0] === "login") renderLoginPage();
       else if (parts[0] === "register") renderRegisterPage();
       else if (parts[0] === "account") renderAccountPage();
+      else if (parts[0] === "admin") renderAdminPage();
       else if (parts[0] === "checkout") renderCheckoutPage();
-      else if (parts[0] === "order" && parts[1]) renderOrderPage(parts[1]);
+      else if ((parts[0] === "order" || parts[0] === "booking") && parts[1]) renderOrderPage(parts[1]);
       else {
         window.location.hash = "#/";
         return;
@@ -4116,6 +5051,874 @@
       heading.focus({ preventScroll: true });
     }
     syncNavScrollState();
+    syncNavActiveLinks(path);
+  }
+
+  function syncNavActiveLinks(path) {
+    const shopTrigger = document.getElementById("mega-trigger-products");
+    const seatsTrigger = document.getElementById("mega-trigger-seats");
+    const servicesLink = document.querySelector('.nav-link[data-scroll-target="services"]');
+    const aboutLink = document.querySelector('.nav-link[data-scroll-target="about"]');
+    if (shopTrigger) shopTrigger.classList.toggle("is-active", path.startsWith("/shop") || path.startsWith("/product"));
+    if (seatsTrigger) seatsTrigger.classList.toggle("is-active", path.startsWith("/seat-covers"));
+    if (servicesLink) servicesLink.classList.toggle("is-active", path === "/services");
+    if (aboutLink) aboutLink.classList.toggle("is-active", path === "/about");
+  }
+
+  // ---- Desktop Mega Menus & Mobile Accordion / Drilldown ----
+  function slugifyNav(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+  }
+
+  function productCategoryIconSvg(iconKey) {
+    const common = 'width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+    switch (iconKey) {
+      case "android":
+        return `<svg ${common}><rect x="2.5" y="4.5" width="19" height="12.5" rx="2" /><path d="M6.5 20h11M9.5 17v3M14.5 17v3" /><circle cx="12" cy="10.7" r="2.2" /></svg>`;
+      case "bulb":
+        return `<svg ${common}><path d="M9 14.5c-1.8-1.1-3-3-3-5.2a6 6 0 1 1 12 0c0 2.2-1.2 4.1-3 5.2V17H9v-2.5Z" /><path d="M9.5 20h5M10 17v3M14 17v3" /></svg>`;
+      case "projector":
+        return `<svg ${common}><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="2" /><path d="M3 12h4M17 12h4M5.5 7l2 1.5M18.5 7l-2 1.5M5.5 17l2-1.5M18.5 17l-2-1.5" /></svg>`;
+      case "film":
+        return `<svg ${common}><path d="M4 17 8.5 7H19a2 2 0 0 1 2 2v8H4Z" /><path d="M9 11l3-2M12 14l4-3" /></svg>`;
+      case "speaker":
+        return `<svg ${common}><path d="M4 10v4h4l5 4V6L8 10H4Z" /><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" /></svg>`;
+      case "mats":
+        return `<svg ${common}><rect x="4" y="4" width="7" height="16" rx="1.5" /><rect x="13" y="4" width="7" height="16" rx="1.5" /><path d="M6.5 8.5h2M6.5 12h2M6.5 15.5h2M15.5 8.5h2M15.5 12h2M15.5 15.5h2" /></svg>`;
+      case "steering":
+        return `<svg ${common}><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="2.2" /><path d="M4 11h6M14 11h6M12 14.2V20" /></svg>`;
+      case "pillow":
+        return `<svg ${common}><path d="M5 7c2.5 1.5 11.5 1.5 14 0a2.5 2.5 0 0 1 1.5 3.5c-1.2 1.2-1.2 1.8 0 3A2.5 2.5 0 0 1 19 17c-2.5-1.5-11.5-1.5-14 0a2.5 2.5 0 0 1-1.5-3.5c1.2-1.2 1.2-1.8 0-3A2.5 2.5 0 0 1 5 7Z" /></svg>`;
+      default:
+        return `<svg ${common}><circle cx="12" cy="12" r="8" /></svg>`;
+    }
+  }
+
+  const preloadedMenuAssets = new Set();
+
+  function preloadImageAsset(url) {
+    if (!url || preloadedMenuAssets.has(url)) return;
+    preloadedMenuAssets.add(url);
+    const img = new Image();
+    img.src = url;
+  }
+
+  function preloadMakeVehicles(make) {
+    if (!make || !Array.isArray(make.models)) return;
+    if (make.officialLogo) preloadImageAsset(make.officialLogo);
+    make.models.forEach((m) => {
+      if (m && m.vehicleImage) preloadImageAsset(m.vehicleImage);
+    });
+  }
+
+  function manufacturerLogoHtml(make) {
+    const src = (make && make.officialLogo) || "";
+    const alt = (make && make.name) || "Manufacturer";
+    const fallbackText = escapeHtml(alt.slice(0, 3).toUpperCase());
+    if (!src) return `<span class="mega-logo-fallback">${fallbackText}</span>`;
+    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)} logo" loading="eager" decoding="async" onerror="this.outerHTML='<span class=&quot;mega-logo-fallback&quot;>${fallbackText}</span>'" />`;
+  }
+
+  function getModelEntry(make, modelNameOrObj) {
+    const models = (make && make.models) || [];
+    const targetName =
+      typeof modelNameOrObj === "string"
+        ? modelNameOrObj
+        : modelNameOrObj && modelNameOrObj.modelName;
+    const found = models.find((m) => (typeof m === "string" ? m : m.modelName) === targetName) || models[0];
+    if (!found) {
+      return { modelName: String(targetName || ""), vehicleImage: "", bodyType: "sedan", compatibleSeatCoverProducts: [] };
+    }
+    if (typeof found === "string") {
+      return { modelName: found, vehicleImage: "", bodyType: "sedan", compatibleSeatCoverProducts: [] };
+    }
+    return found;
+  }
+
+  function vehicleThumbHtml(modelObj, isLarge = false) {
+    const name = (modelObj && modelObj.modelName) || "Vehicle";
+    const src = (modelObj && modelObj.vehicleImage) || "";
+    const cls = isLarge ? "mega-col-stage-img" : "";
+    const eagerAttr = isLarge ? 'loading="eager" decoding="async"' : 'loading="lazy" decoding="async"';
+    if (!src) {
+      return `<span class="mega-car-fallback">${escapeHtml(name)}</span>`;
+    }
+    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(name)}" ${cls ? `class="${cls}"` : ""} ${eagerAttr} onerror="this.outerHTML='<span class=&quot;mega-car-fallback&quot;>${escapeHtml(name)}</span>'" />`;
+  }
+
+  function resolveCompatibleSeatOptions(make, modelObj) {
+    const catalogOptions = (CFG.navigation && CFG.navigation.seatCoverOptions) || [];
+    const compatIds = (modelObj && Array.isArray(modelObj.compatibleSeatCoverProducts) && modelObj.compatibleSeatCoverProducts.length)
+      ? modelObj.compatibleSeatCoverProducts
+      : catalogOptions.map((o) => o.id);
+    const ordered = compatIds
+      .map((id) => catalogOptions.find((o) => o.id === id))
+      .filter(Boolean);
+    return ordered.length ? ordered : catalogOptions;
+  }
+
+  function findSeatCoverProducts(make, modelName) {
+    const all = STORE.getProducts();
+    if (!all.length) return [];
+    const mLow = String(modelName || "").toLowerCase().trim();
+    const makeLow = String((make && make.name) || "").toLowerCase().trim();
+    const makes = (CFG.navigation && CFG.navigation.seatCoverMakes) || [];
+    const allModels = makes.flatMap((mk) =>
+      (mk.models || []).map((m) => String(typeof m === "string" ? m : m.modelName).toLowerCase().trim())
+    );
+    const otherModels = allModels.filter((m) => m && m !== mLow);
+    const otherMakes = makes.map((mk) => mk.name.toLowerCase()).filter((n) => n && n !== makeLow);
+
+    const seatLike = all.filter((p) => {
+      const hay = (p.name + " " + p.category + " " + p.summary + " " + p.description).toLowerCase();
+      return /seat\s*cover|upholstery/i.test(hay) || (/nappa|leatherette/i.test(hay) && /seat/i.test(hay));
+    });
+
+    const exactModelMatches = seatLike.filter((p) => {
+      const hay = (p.name + " " + p.summary + " " + p.description).toLowerCase();
+      return mLow && hay.includes(mLow);
+    });
+    if (exactModelMatches.length > 0) return exactModelMatches;
+
+    return seatLike.filter((p) => {
+      const hay = (p.name + " " + p.summary + " " + p.description).toLowerCase();
+      const mentionsOtherModel = otherModels.some((om) => hay.includes(om));
+      const mentionsOtherMake = otherMakes.some((omk) => hay.includes(omk));
+      if (mentionsOtherModel || mentionsOtherMake) return false;
+      return (makeLow && hay.includes(makeLow)) || /universal|custom\s*-?fit|tailored|all\s*cars/i.test(hay);
+    });
+  }
+
+  function getSeatCoverStudioRate(modelObj) {
+    const pricingRow = (CFG.pricing || []).find((r) => /seat cover|interior/i.test(r.service));
+    const body = (modelObj && modelObj.bodyType) || "sedan";
+    if (!pricingRow) return "on enquiry";
+    return body === "suv" || body === "mpv" || body === "csuv" ? pricingRow.suvPickup : pricingRow.hatchSedan;
+  }
+
+  function initMegaMenus() {
+    if (!CFG.navigation) return;
+    const categories = CFG.navigation.productCategories || [];
+    const makes = CFG.navigation.seatCoverMakes || [];
+    if (!makes.length) return;
+
+    const megaSeatsPanel = document.getElementById("mega-panel-seats");
+    const megaModelsPanel = document.getElementById("mega-panel-models");
+    const megaCollectionPanel = document.getElementById("mega-collection");
+
+    const state = {
+      openMenu: null,
+      seatStage: 0,
+      makeId: "",
+      model: "",
+      productIdx: 0
+    };
+
+    function getActiveMake() {
+      return makes.find((m) => m.id === state.makeId) || null;
+    }
+
+    function positionSeatsDropdown() {
+      if (!megaSeatsItem || !megaSeatsPanel || state.openMenu !== "seats") return;
+      megaSeatsPanel.style.setProperty("--seats-offset-x", "0px");
+      const rect = megaSeatsPanel.getBoundingClientRect();
+      const gutter = 12;
+      const rightOverflow = rect.right - (window.innerWidth - gutter);
+      if (rightOverflow > 0) {
+        const minLeftShift = -(rect.left - gutter);
+        const shift = Math.max(minLeftShift, -Math.ceil(rightOverflow));
+        megaSeatsPanel.style.setProperty("--seats-offset-x", shift + "px");
+      }
+    }
+
+    function syncSeatStageDom() {
+      if (!megaSeatsPanel) return;
+      megaSeatsPanel.setAttribute("data-stage", String(state.seatStage));
+      if (megaModelsPanel) megaModelsPanel.hidden = state.seatStage < 2;
+      if (megaCollectionPanel) megaCollectionPanel.hidden = state.seatStage < 3;
+      if (state.openMenu === "seats") {
+        window.requestAnimationFrame(positionSeatsDropdown);
+      }
+    }
+
+    let makeHoverTimer = null;
+    let modelHoverTimer = null;
+
+    function clearCascadeTimers() {
+      if (makeHoverTimer !== null) {
+        window.clearTimeout(makeHoverTimer);
+        makeHoverTimer = null;
+      }
+      if (modelHoverTimer !== null) {
+        window.clearTimeout(modelHoverTimer);
+        modelHoverTimer = null;
+      }
+    }
+
+    function openMenu(which) {
+      clearCascadeTimers();
+      state.openMenu = which;
+      if (which === "seats") {
+        state.seatStage = 1;
+        state.makeId = "";
+        state.model = "";
+        state.productIdx = 0;
+        renderMakesColumn();
+        syncSeatStageDom();
+        makes.forEach((m) => {
+          if (m.officialLogo) preloadImageAsset(m.officialLogo);
+        });
+      }
+      [megaProductsItem, megaSeatsItem].forEach((item) => {
+        if (!item) return;
+        const isOpen = item.getAttribute("data-mega") === which;
+        item.classList.toggle("is-open", isOpen);
+        const btn = item.querySelector(".nav-mega-trigger");
+        if (btn) btn.setAttribute("aria-expanded", String(isOpen));
+      });
+    }
+
+    function closeAllMenus() {
+      clearCascadeTimers();
+      state.openMenu = null;
+      state.seatStage = 0;
+      state.makeId = "";
+      state.model = "";
+      if (megaSeatsPanel) {
+        megaSeatsPanel.style.setProperty("--seats-offset-x", "0px");
+      }
+      syncSeatStageDom();
+      [megaProductsItem, megaSeatsItem].forEach((item) => {
+        if (!item) return;
+        item.classList.remove("is-open");
+        const btn = item.querySelector(".nav-mega-trigger");
+        if (btn) btn.setAttribute("aria-expanded", "false");
+      });
+    }
+
+    function renderProductsList() {
+      if (megaProductsList) {
+        megaProductsList.innerHTML = categories
+          .map(
+            (cat) => `
+            <li>
+              <a href="#/shop?cat=${encodeURIComponent(cat.label)}" class="mega-cat-link" data-mega-close="true">
+                <span class="mega-row-left">
+                  <span class="mega-cat-icon">${productCategoryIconSvg(cat.icon)}</span>
+                  <span class="mega-row-label">${escapeHtml(cat.label)}</span>
+                </span>
+              </a>
+            </li>
+          `
+          )
+          .join("");
+      }
+      if (mobileProductsList) {
+        mobileProductsList.innerHTML = categories
+          .map(
+            (cat) => `
+            <li>
+              <a href="#/shop?cat=${encodeURIComponent(cat.label)}" class="m-item-link">
+                <span class="mega-row-left">
+                  <span class="mega-cat-icon">${productCategoryIconSvg(cat.icon)}</span>
+                  <span class="mega-row-label">${escapeHtml(cat.label)}</span>
+                </span>
+                <span class="mega-row-arrow" aria-hidden="true">&#8250;</span>
+              </a>
+            </li>
+          `
+          )
+          .join("");
+      }
+    }
+
+    function renderMakesColumn() {
+      if (!megaMakesList) return;
+      megaMakesList.innerHTML = makes
+        .map(
+          (mk) => `
+          <li>
+            <button type="button"
+                    class="mega-row-btn ${mk.id === state.makeId ? "is-active" : ""}"
+                    data-make-id="${escapeHtml(mk.id)}"
+                    aria-pressed="${mk.id === state.makeId}">
+              <span class="mega-row-left">
+                <span class="mega-make-badge">${manufacturerLogoHtml(mk)}</span>
+                <span class="mega-row-label">${escapeHtml(mk.name)}</span>
+              </span>
+              <span class="mega-row-arrow" aria-hidden="true">&#8250;</span>
+            </button>
+          </li>
+        `
+        )
+        .join("");
+    }
+
+    function renderModelsColumn() {
+      const mk = getActiveMake();
+      if (!mk) {
+        if (megaModelsHead) megaModelsHead.innerHTML = "";
+        if (megaModelsList) megaModelsList.innerHTML = "";
+        return;
+      }
+      preloadMakeVehicles(mk);
+      if (megaModelsHead) {
+        megaModelsHead.innerHTML = `
+          <span class="mega-make-badge">${manufacturerLogoHtml(mk)}</span>
+          <span>${escapeHtml(mk.name)} Models</span>
+        `;
+      }
+      if (!megaModelsList) return;
+
+      megaModelsList.innerHTML = mk.models
+        .map((rawModel) => {
+          const mObj = getModelEntry(mk, rawModel);
+          const on = mObj.modelName === state.model;
+          return `
+          <li>
+            <button type="button"
+                    class="mega-row-btn ${on ? "is-active" : ""}"
+                    data-model-name="${escapeHtml(mObj.modelName)}"
+                    aria-pressed="${on}">
+              <span class="mega-row-left">
+                <span class="mega-car-thumb">${vehicleThumbHtml(mObj, false)}</span>
+                <span class="mega-row-label">${escapeHtml(mObj.modelName)}</span>
+              </span>
+              <span class="mega-row-arrow" aria-hidden="true">&#8250;</span>
+            </button>
+          </li>
+        `;
+        })
+        .join("");
+    }
+
+    function syncActiveMakeClasses() {
+      if (!megaMakesList) return;
+      megaMakesList.querySelectorAll("[data-make-id]").forEach((btn) => {
+        const on = btn.getAttribute("data-make-id") === state.makeId;
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-pressed", String(on));
+      });
+    }
+
+    function syncActiveModelClasses() {
+      if (!megaModelsList) return;
+      megaModelsList.querySelectorAll("[data-model-name]").forEach((btn) => {
+        const on = btn.getAttribute("data-model-name") === state.model;
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-pressed", String(on));
+      });
+    }
+
+    function renderCollectionColumn() {
+      if (!megaCollectionEl) return;
+      const mk = getActiveMake();
+      if (!mk || !state.model) {
+        megaCollectionEl.innerHTML = "";
+        return;
+      }
+      const modelObj = getModelEntry(mk, state.model);
+      const mdl = modelObj.modelName;
+      const matches = findSeatCoverProducts(mk, mdl);
+      const collectionHash = "#/seat-covers/" + encodeURIComponent(mk.id) + "/" + encodeURIComponent(slugifyNav(mdl));
+      const waMsg = `Hi ROYAL CAR ACCESSORIES, I'd like compatible seat cover options and pricing for my ${mk.name} ${mdl}.`;
+
+      let middleHtml = "";
+      let headerRightHtml = `<span class="mega-col-rate">ON ENQUIRY</span>`;
+
+      if (matches.length > 0) {
+        const minPrice = Math.min(...matches.map((p) => Number(p.pricePaise || 0)).filter((n) => n > 0));
+        headerRightHtml = minPrice > 0 ? `<span class="mega-col-rate">from ${escapeHtml(STORE.formatINR(minPrice))}</span>` : "";
+        middleHtml = `
+          <div class="mega-col-sku-list">
+            ${matches
+            .slice(0, 3)
+            .map((p) => {
+              const displayName = (p.name || "Seat Cover Set").replace(/^royal car accessories\s*/i, "");
+              const metaParts = [p.summary || p.category || "", p.stock > 0 ? "In stock" : "Made to order"].filter(Boolean);
+              return `
+                <a href="#/product/${escapeHtml(encodeURIComponent(p.slug || p.id))}" class="mega-col-sku" data-mega-close="true">
+                  <img src="${escapeHtml(p.image || modelObj.vehicleImage)}" alt="${escapeHtml(displayName)}" loading="lazy" />
+                  <span class="mega-col-sku-info">
+                    <span class="mega-col-sku-name">${escapeHtml(displayName)}</span>
+                    <span class="mega-col-sku-meta">${escapeHtml(metaParts.join(" · "))}</span>
+                  </span>
+                  <span class="mega-col-sku-price">${escapeHtml(STORE.formatINR(p.pricePaise))}</span>
+                </a>
+              `;
+            })
+            .join("")}
+          </div>
+        `;
+      } else {
+        middleHtml = `
+          <div class="mega-col-enquiry">
+            <div class="mega-col-enquiry-title">Custom Pattern &amp; Stock Enquiry</div>
+            <p class="mega-col-enquiry-copy">
+              No ready-stocked SKU is listed in the catalogue for the ${escapeHtml(mk.name + " " + mdl)}. Enquire for verified model-year fitment, leatherette/Nappa material swatches and fitting slot.
+            </p>
+            <a href="${escapeHtml(whatsappUrl(waMsg))}" target="_blank" rel="noopener noreferrer" class="mega-col-enquiry-link" data-mega-close="true">
+              WhatsApp Enquiry for ${escapeHtml(mdl)} &rarr;
+            </a>
+          </div>
+        `;
+      }
+
+      megaCollectionEl.innerHTML = `
+        <div class="mega-col-head">
+          <div>
+            <div class="mega-col-crumb">SEAT COVERS &rsaquo; ${escapeHtml(mk.name)} &rsaquo; ${escapeHtml(mdl)}</div>
+            <h3 class="mega-col-title">${escapeHtml(mk.name + " " + mdl)} Seat Covers</h3>
+          </div>
+          ${headerRightHtml}
+        </div>
+
+        <div class="mega-col-stage">
+          ${vehicleThumbHtml(modelObj, true)}
+        </div>
+
+        ${middleHtml}
+
+        <div class="mega-col-actions">
+          <a href="${collectionHash}" class="mega-col-btn-gold" data-mega-close="true">View Collection &rsaquo;</a>
+          <a href="#/visit" class="mega-col-btn-dark" data-scroll-target="enquiry-form" data-mega-close="true">Book Fitting</a>
+        </div>
+      `;
+    }
+
+    // Mobile drilldown state: stage 0 = makes, stage 1 = models, stage 2 = model collection summary
+    const mState = { stage: 0, makeId: makes[0].id, model: getModelEntry(makes[0], makes[0].models[0]).modelName };
+    function renderMobileSeatsDrill() {
+      if (!mobileSeatsDrill) return;
+      const mk = makes.find((m) => m.id === mState.makeId) || makes[0];
+      if (mState.stage === 0) {
+        mobileSeatsDrill.innerHTML = `
+          <ul class="m-list">
+            ${makes
+            .map(
+              (m) => `
+              <li>
+                <button type="button" class="m-item-btn" data-m-make="${escapeHtml(m.id)}">
+                  <span class="mega-row-left">
+                    <span class="mega-make-badge">${manufacturerLogoHtml(m)}</span>
+                    <span class="mega-row-label">${escapeHtml(m.name)}</span>
+                  </span>
+                  <span class="mega-row-arrow" aria-hidden="true">&#8250;</span>
+                </button>
+              </li>
+            `
+            )
+            .join("")}
+          </ul>
+        `;
+      } else if (mState.stage === 1) {
+        mobileSeatsDrill.innerHTML = `
+          <div class="m-drill-head">
+            <button type="button" class="m-drill-back" data-m-back="0">&larr; MANUFACTURERS</button>
+            <span class="m-drill-title">${escapeHtml(mk.name)} Models</span>
+          </div>
+          <ul class="m-list">
+            ${mk.models
+            .map((rawModel) => {
+              const mObj = getModelEntry(mk, rawModel);
+              return `
+              <li>
+                <button type="button" class="m-item-btn" data-m-model="${escapeHtml(mObj.modelName)}">
+                  <span class="mega-row-left">
+                    <span class="mega-car-thumb">${vehicleThumbHtml(mObj, false)}</span>
+                    <span class="mega-row-label">${escapeHtml(mObj.modelName)}</span>
+                  </span>
+                  <span class="mega-row-arrow" aria-hidden="true">&#8250;</span>
+                </button>
+              </li>
+            `;
+            })
+            .join("")}
+          </ul>
+        `;
+      } else {
+        const modelObj = getModelEntry(mk, mState.model);
+        const mdl = modelObj.modelName;
+        const colUrl = "#/seat-covers/" + encodeURIComponent(mk.id) + "/" + encodeURIComponent(slugifyNav(mdl));
+        const matches = findSeatCoverProducts(mk, mdl);
+        const waMsg = `Hi ROYAL CAR ACCESSORIES, I'd like compatible seat cover options and pricing for my ${mk.name} ${mdl}.`;
+        mobileSeatsDrill.innerHTML = `
+          <div class="m-drill-head">
+            <button type="button" class="m-drill-back" data-m-back="1">&larr; ${escapeHtml(mk.name)}</button>
+            <span class="m-drill-title">${escapeHtml(mdl)}</span>
+          </div>
+          <div class="m-drill-card">
+            <div class="mega-col-hero">
+              <div class="mega-col-hero-car" style="width:92px;">${vehicleThumbHtml(modelObj, false)}</div>
+              <div class="mega-col-compat">
+                <strong>${escapeHtml(mk.name + " " + mdl)} Seat Covers</strong>
+                <span>${matches.length > 0 ? escapeHtml(matches[0].name + " · " + STORE.formatINR(matches[0].pricePaise)) : "Custom pattern &amp; fitment confirmed on enquiry."}</span>
+              </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              <a href="${colUrl}" class="btn btn-primary btn-sm">View Collection &rarr;</a>
+              ${matches.length === 0
+            ? `<a href="${escapeHtml(whatsappUrl(waMsg))}" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Enquire on WhatsApp</a>`
+            : `<a href="#/visit" class="btn btn-outline btn-sm" data-scroll-target="enquiry-form">Book Fitting</a>`
+          }
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    renderProductsList();
+    renderMakesColumn();
+    syncSeatStageDom();
+    renderMobileSeatsDrill();
+
+    function activateMake(makeId) {
+      if (!makeId) return;
+      if (state.makeId === makeId && state.seatStage >= 2) return;
+      state.makeId = makeId;
+      state.model = "";
+      state.productIdx = 0;
+      state.seatStage = 2;
+      syncActiveMakeClasses();
+      renderModelsColumn();
+      syncSeatStageDom();
+    }
+
+    function activateModelPreview(mdl) {
+      if (!mdl) return;
+      if (state.model === mdl && state.seatStage >= 3) return;
+      state.model = mdl;
+      state.productIdx = 0;
+      state.seatStage = 3;
+      syncActiveModelClasses();
+      renderCollectionColumn();
+      syncSeatStageDom();
+    }
+
+    // Desktop triggers (click to open/toggle)
+    [megaProductsItem, megaSeatsItem].forEach((item) => {
+      if (!item) return;
+      const key = item.getAttribute("data-mega");
+      const trigger = item.querySelector(".nav-mega-trigger");
+      if (trigger) {
+        trigger.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          clearCascadeTimers();
+          if (state.openMenu === key) closeAllMenus();
+          else openMenu(key);
+        });
+      }
+    });
+
+    // Manufacturer Level 1 -> Level 2 Models on hover (also click/focus)
+    if (megaMakesList) {
+      megaMakesList.addEventListener("mouseover", (e) => {
+        if (state.openMenu !== "seats") return;
+        const btn = e.target.closest("[data-make-id]");
+        if (!btn) return;
+        const makeId = btn.getAttribute("data-make-id");
+        if (makeHoverTimer !== null) window.clearTimeout(makeHoverTimer);
+        makeHoverTimer = window.setTimeout(() => {
+          makeHoverTimer = null;
+          if (state.openMenu === "seats") activateMake(makeId);
+        }, 55);
+      });
+      megaMakesList.addEventListener("mouseleave", () => {
+        if (makeHoverTimer !== null) {
+          window.clearTimeout(makeHoverTimer);
+          makeHoverTimer = null;
+        }
+      });
+      megaMakesList.addEventListener("focusin", (e) => {
+        const btn = e.target.closest("[data-make-id]");
+        if (btn && state.openMenu === "seats") activateMake(btn.getAttribute("data-make-id"));
+      });
+      megaMakesList.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-make-id]");
+        if (!btn) return;
+        e.stopPropagation();
+        if (makeHoverTimer !== null) {
+          window.clearTimeout(makeHoverTimer);
+          makeHoverTimer = null;
+        }
+        activateMake(btn.getAttribute("data-make-id"));
+      });
+    }
+
+    // Car Model Level 2 -> Level 3 Preview on hover; Click navigates directly to collection
+    if (megaModelsList) {
+      megaModelsList.addEventListener("mouseover", (e) => {
+        if (state.openMenu !== "seats" || state.seatStage < 2) return;
+        const btn = e.target.closest("[data-model-name]");
+        if (!btn) return;
+        const mdl = btn.getAttribute("data-model-name");
+        if (modelHoverTimer !== null) window.clearTimeout(modelHoverTimer);
+        modelHoverTimer = window.setTimeout(() => {
+          modelHoverTimer = null;
+          if (state.openMenu === "seats" && state.seatStage >= 2) activateModelPreview(mdl);
+        }, 55);
+      });
+      megaModelsList.addEventListener("mouseleave", () => {
+        if (modelHoverTimer !== null) {
+          window.clearTimeout(modelHoverTimer);
+          modelHoverTimer = null;
+        }
+      });
+      megaModelsList.addEventListener("focusin", (e) => {
+        const btn = e.target.closest("[data-model-name]");
+        if (btn && state.openMenu === "seats" && state.seatStage >= 2) {
+          activateModelPreview(btn.getAttribute("data-model-name"));
+        }
+      });
+      megaModelsList.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-model-name]");
+        if (!btn) return;
+        e.stopPropagation();
+        clearCascadeTimers();
+        const mdl = btn.getAttribute("data-model-name");
+        const mk = getActiveMake();
+        if (mk && mdl) {
+          window.location.hash = "#/seat-covers/" + encodeURIComponent(mk.id) + "/" + encodeURIComponent(slugifyNav(mdl));
+          closeAllMenus();
+        }
+      });
+    }
+
+    window.addEventListener("resize", () => {
+      if (state.openMenu === "seats") positionSeatsDropdown();
+    });
+
+    // Close mega menu on link click or outside click
+    document.addEventListener("click", (e) => {
+      if (e.target.closest('[data-mega-close="true"]')) {
+        closeAllMenus();
+        return;
+      }
+      if (state.openMenu && !e.target.closest(".nav-mega-item")) {
+        closeAllMenus();
+      }
+    });
+
+    // Keyboard navigation inside desktop mega menus
+    document.addEventListener("keydown", (e) => {
+      if (!state.openMenu) return;
+      if (e.key === "Escape") {
+        const activeTrigger = document.querySelector(`.nav-mega-item[data-mega="${state.openMenu}"] .nav-mega-trigger`);
+        closeAllMenus();
+        if (activeTrigger) activeTrigger.focus();
+        return;
+      }
+
+      const activeEl = document.activeElement;
+      const moveVertical = (container, selector, delta) => {
+        if (!container) return false;
+        const items = Array.from(container.querySelectorAll(selector));
+        if (!items.length) return false;
+        const idx = items.indexOf(activeEl);
+        const nextIdx = idx < 0 ? 0 : (idx + delta + items.length) % items.length;
+        items[nextIdx].focus();
+        return true;
+      };
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        if (state.openMenu === "products" && megaProductsList && (megaProductsList.contains(activeEl) || activeEl.id === "mega-trigger-products")) {
+          e.preventDefault();
+          moveVertical(megaProductsList, ".mega-cat-link", delta);
+        } else if (state.openMenu === "seats") {
+          if (megaMakesList && (megaMakesList.contains(activeEl) || activeEl.id === "mega-trigger-seats")) {
+            e.preventDefault();
+            moveVertical(megaMakesList, "[data-make-id]", delta);
+          } else if (megaModelsList && !megaModelsPanel?.hidden && megaModelsList.contains(activeEl)) {
+            e.preventDefault();
+            moveVertical(megaModelsList, "[data-model-name]", delta);
+          }
+        }
+      } else if (e.key === "ArrowRight" && state.openMenu === "seats") {
+        if (megaMakesList && megaMakesList.contains(activeEl) && state.seatStage >= 2 && megaModelsList) {
+          e.preventDefault();
+          const target = megaModelsList.querySelector(".is-active") || megaModelsList.querySelector("[data-model-name]");
+          if (target) target.focus();
+        } else if (megaModelsList && megaModelsList.contains(activeEl) && state.seatStage >= 3 && megaCollectionEl) {
+          e.preventDefault();
+          const target = megaCollectionEl.querySelector("a, button");
+          if (target) target.focus();
+        }
+      } else if (e.key === "ArrowLeft" && state.openMenu === "seats") {
+        if (megaCollectionEl && megaCollectionEl.contains(activeEl) && megaModelsList) {
+          e.preventDefault();
+          const target = megaModelsList.querySelector(".is-active") || megaModelsList.querySelector("[data-model-name]");
+          if (target) target.focus();
+        } else if (megaModelsList && megaModelsList.contains(activeEl) && megaMakesList) {
+          e.preventDefault();
+          const target = megaMakesList.querySelector(".is-active") || megaMakesList.querySelector("[data-make-id]");
+          if (target) target.focus();
+        }
+      }
+    });
+
+    // Mobile accordions & drilldown click wiring
+    if (mobileMenu) {
+      mobileMenu.querySelectorAll(".m-acc-trigger").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const panelId = btn.getAttribute("aria-controls");
+          const panel = panelId ? document.getElementById(panelId) : null;
+          if (!panel) return;
+          const willOpen = btn.getAttribute("aria-expanded") !== "true";
+          btn.setAttribute("aria-expanded", String(willOpen));
+          panel.hidden = !willOpen;
+          if (panelId === "m-acc-seats" && willOpen) {
+            mState.stage = 0;
+            renderMobileSeatsDrill();
+          }
+        });
+      });
+
+      if (mobileSeatsDrill) {
+        mobileSeatsDrill.addEventListener("click", (e) => {
+          const makeBtn = e.target.closest("[data-m-make]");
+          if (makeBtn) {
+            mState.makeId = makeBtn.getAttribute("data-m-make");
+            mState.stage = 1;
+            renderMobileSeatsDrill();
+            return;
+          }
+          const modelBtn = e.target.closest("[data-m-model]");
+          if (modelBtn) {
+            mState.model = modelBtn.getAttribute("data-m-model");
+            mState.stage = 2;
+            renderMobileSeatsDrill();
+            return;
+          }
+          const backBtn = e.target.closest("[data-m-back]");
+          if (backBtn) {
+            mState.stage = Number(backBtn.getAttribute("data-m-back") || 0);
+            renderMobileSeatsDrill();
+          }
+        });
+      }
+    }
+
+    // Re-render Column 3 & mobile drilldown when live product catalogue finishes loading
+    window.addEventListener("racex:products-ready", () => {
+      if (state.seatStage >= 3) renderCollectionColumn();
+      renderMobileSeatsDrill();
+    });
+  }
+
+  function renderSeatCoversCollectionPage(makeId, modelSlug) {
+    const makes = (CFG.navigation && CFG.navigation.seatCoverMakes) || [];
+    const make = makes.find((m) => m.id === String(makeId || "").toLowerCase()) || makes[0];
+    if (!make) {
+      window.location.hash = "#/shop";
+      return;
+    }
+    const targetSlug = String(modelSlug || "").toLowerCase();
+    const matchedEntry = make.models.find((m) => slugifyNav(typeof m === "string" ? m : m.modelName) === targetSlug);
+    const modelObj = getModelEntry(make, matchedEntry || make.models[0]);
+    const model = modelObj.modelName;
+    const waMsg = `Hi ROYAL CAR ACCESSORIES, I'd like custom-fit seat covers for ${make.name} ${model}.`;
+
+    appEl.innerHTML = `
+      <div class="store-page">
+        <div class="container">
+          ${renderBackBarHtml("#/")}
+          <div class="seat-col-banner">
+            <div>
+              <div class="seat-col-crumb">
+                <span>SEAT COVERS</span>
+                <span>&rsaquo;</span>
+                <span>${escapeHtml(make.name)}</span>
+                <span>&rsaquo;</span>
+                <span>${escapeHtml(model)}</span>
+              </div>
+              <h1 class="display-store" data-page-heading tabindex="-1">
+                ${escapeHtml(make.name)} <span class="accent-word">${escapeHtml(model)}</span> Seat Covers
+              </h1>
+              <p class="body-copy" style="margin-top: 12px;">
+                Tailored seat covers and upholstery upgrades prepared for the ${escapeHtml(make.name + " " + model)} at our Vijayawada studio.
+              </p>
+              <div class="seat-col-specs">
+                <span class="seat-col-pill">STUDIO INSTALLATION: VIJAYAWADA</span>
+                <span class="seat-col-pill">FITMENT: VERIFIED PER MODEL YEAR ON ENQUIRY</span>
+                <span class="seat-col-pill">PRICING: LIVE CATALOGUE OR STUDIO QUOTE</span>
+              </div>
+              <div style="display:flex; flex-wrap:wrap; gap:12px; margin-top:20px;">
+                <a href="${escapeHtml(whatsappUrl(waMsg))}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" data-cursor="BOOK">Enquire for ${escapeHtml(model)}</a>
+                <a href="#/visit" class="btn btn-outline" data-scroll-target="enquiry-form" data-cursor="BOOK">Book Studio Fitting</a>
+              </div>
+            </div>
+            <div class="seat-col-visual">
+              <span class="mega-make-badge">${manufacturerLogoHtml(make)}</span>
+              ${vehicleThumbHtml(modelObj, true)}
+              <span class="mono-label">${escapeHtml(make.name.toUpperCase() + " · " + model.toUpperCase())}</span>
+            </div>
+          </div>
+
+          <div class="seat-model-tabs" role="navigation" aria-label="${escapeHtml(make.name)} models">
+            ${make.models
+        .map((rawM) => {
+          const mdl = typeof rawM === "string" ? rawM : rawM.modelName;
+          return `
+              <a href="#/seat-covers/${escapeHtml(make.id)}/${escapeHtml(slugifyNav(mdl))}"
+                 class="chip-btn ${mdl === model ? "is-active" : ""}"
+                 data-cursor="VIEW">${escapeHtml(mdl)}</a>
+            `;
+        })
+        .join("")}
+          </div>
+
+          <div id="seat-collection-grid">
+            <div class="inline-banner">CHECKING LIVE SEAT COVER CATALOGUE...</div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const gridMount = document.getElementById("seat-collection-grid");
+    function paintMatches() {
+      if (!gridMount) return;
+      const matches = findSeatCoverProducts(make, model);
+      if (matches.length > 0) {
+        gridMount.innerHTML = `<div class="product-grid">${matches.map((p) => renderProductCardHtml(p)).join("")}</div>`;
+        bindQuickAddButtons(gridMount);
+      } else {
+        gridMount.innerHTML = `
+          <div class="inline-banner" style="display:flex; flex-direction:column; align-items:flex-start; gap:14px; padding:24px;">
+            <div>
+              <strong style="display:block; font-size:16px; color:#FFFFFF; margin-bottom:6px;">
+                Custom-Pattern Seat Covers for ${escapeHtml(make.name + " " + model)} — Available on Studio Enquiry
+              </strong>
+              <p class="body-copy" style="margin:0;">
+                There is currently no pre-stocked ready SKU listed in the online catalogue for ${escapeHtml(make.name + " " + model)}.
+                Contact ROYAL CAR ACCESSORIES on WhatsApp or visit our Prakasam Road, Governerpet, Vijayawada studio to inspect Nappa/art-leather swatches and confirm exact model-year pricing and fitting slots.
+              </p>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:12px;">
+              <a href="${escapeHtml(whatsappUrl(waMsg))}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Enquire on WhatsApp</a>
+              <a href="tel:${escapeHtml(CFG.contact.phoneHref || "+919912438876")}" class="btn btn-outline btn-sm">Call ${escapeHtml(CFG.contact.phoneDisplay || "9912438876")}</a>
+              <a href="#/visit" class="btn btn-outline btn-sm" data-scroll-target="enquiry-form">Book Studio Fitting</a>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    if (STORE.isProductsLoaded()) {
+      paintMatches();
+    } else {
+      STORE.ensureProducts()
+        .then(() => {
+          if (currentRoute === "seat-covers") paintMatches();
+        })
+        .catch(() => {
+          if (currentRoute === "seat-covers") paintMatches();
+        });
+    }
   }
 
   // ---- Nav, Scroll, Mobile Menu & Drawer Events ----
@@ -4163,6 +5966,25 @@
     });
   }
 
+  function getHeroFinalScrollTop() {
+    const heroWrapper = document.getElementById("section-hero");
+    if (!heroWrapper) return 0;
+    const heroStage = heroWrapper.querySelector(".sticky-stage");
+    const heroStageH = heroStage ? heroStage.offsetHeight : window.innerHeight;
+    const heroTop = heroWrapper.getBoundingClientRect().top + window.scrollY;
+    return Math.max(0, Math.round(heroTop + Math.max(0, heroWrapper.offsetHeight - heroStageH)));
+  }
+
+  function scrollToHeroFinalFrame() {
+    const lastIdx = Math.max(0, CFG.frames.hero.count - 1);
+    loadSingleFrame("hero", lastIdx);
+    const targetY = getHeroFinalScrollTop();
+    window.scrollTo({
+      top: targetY,
+      behavior: reducedMotionQuery.matches ? "auto" : "smooth"
+    });
+  }
+
   backToTopBtn.addEventListener("click", () => {
     window.scrollTo({ top: 0, behavior: reducedMotionQuery.matches ? "auto" : "smooth" });
   });
@@ -4170,9 +5992,12 @@
   const floatingHomeBtn = document.getElementById("floating-home");
   if (floatingHomeBtn) {
     floatingHomeBtn.addEventListener("click", (e) => {
-      if (currentRoute === "home" && (window.location.hash === "#/" || !window.location.hash)) {
-        e.preventDefault();
-        window.scrollTo({ top: 0, behavior: reducedMotionQuery.matches ? "auto" : "smooth" });
+      e.preventDefault();
+      if (currentRoute === "home" && document.getElementById("section-hero")) {
+        scrollToHeroFinalFrame();
+      } else {
+        pendingHeroFinalJump = true;
+        window.location.hash = "#/";
       }
     });
   }
@@ -4253,7 +6078,7 @@
       if (isBandVisible) {
         const playPromise = video.play();
         if (playPromise && typeof playPromise.catch === "function") {
-          playPromise.catch(() => {});
+          playPromise.catch(() => { });
         }
       }
     }
@@ -4321,7 +6146,22 @@
   updateMotionClasses();
   initCustomCursor();
   syncGlobalChrome();
+  initMegaMenus();
   preloadServiceImages();
   initRoyalCinemaBand();
+  STORE.auth.refreshSession().then(() => {
+    updateAuthLinks();
+    if (currentRoute === "account") renderAccountPage();
+    else if (currentRoute === "admin") renderAdminPage();
+    else if (currentRoute === "login" && STORE.auth.getUser()) {
+      window.location.hash = STORE.auth.isStaff() ? "#/admin" : "#/account";
+    }
+  });
+  STORE.ensureProducts()
+    .then(() => {
+      updateCartBadges();
+      window.dispatchEvent(new CustomEvent("racex:products-ready"));
+    })
+    .catch(() => { });
   resolveRoute();
 })();

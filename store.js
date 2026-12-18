@@ -1,30 +1,18 @@
 /**
- * ROYAL CAR ACCESSORIES — Store State, Money Maths, Auth & Checkout Logic
- *
- * ============================================================================
- * REPLACE WITH A REAL BACKEND BEFORE LAUNCH
- * ----------------------------------------------------------------------------
- * In this plain-HTML/CSS/JS build:
- * - User accounts, salted password hashes, sessions, orders and coupon usage
- *   are stored in browser localStorage for front-end demonstration only.
- * - Before production launch, replace the `auth`, `orders`, and `startRealPayment`
- *   methods below with HTTPS calls to your backend API (Node/Express, Django,
- *   etc.) and verify all prices, coupon rules, stock levels and payment
- *   signatures on the server.
- * ============================================================================
+ * ROYAL CAR ACCESSORIES — Store State, API Hydration, Money Maths, Auth & Checkout
+ * Backed by the Express + Prisma + PostgreSQL API via `window.ROYAL_API`.
  */
 
 (function () {
   "use strict";
 
+  const API = window.ROYAL_API;
+
   const KEYS = {
     CART: "hunterz_cart_v1",
-    COUPON: "hunterz_coupon_v1",
-    USERS: "hunterz_users_v1",
-    SESSION: "hunterz_session_v1",
-    ORDERS: "hunterz_orders_v1",
-    ORDER_SEQ: "hunterz_order_seq_v1",
-    CHECKOUT: "hunterz_checkout_v1"
+    CHECKOUT: "hunterz_checkout_v1",
+    ADDRESSES: "hunterz_addresses_v1",
+    RECENT_ORDERS: "hunterz_recent_orders_v1"
   };
 
   function readJSON(key, fallback) {
@@ -63,8 +51,150 @@
     return Math.round(((mrpPaise - pricePaise) / mrpPaise) * 100);
   }
 
-  function getProduct(id) {
-    return (window.HUNTERZ_PRODUCTS || []).find((p) => p.id === id) || null;
+  // ---- Product Catalog Hydration ----
+  let productsLoaded = false;
+  let productsError = "";
+  let productsPromise = null;
+
+  function resolveProductImage(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+    if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith("data:") || trimmed.startsWith("assets/")) {
+      return trimmed;
+    }
+    const legacyMap = window.HUNTERZ_LEGACY_IMAGE_MAP || {};
+    if (legacyMap[trimmed]) return legacyMap[trimmed];
+    return trimmed.replace(/^\/+/, "");
+  }
+
+  function normalizeProduct(dto) {
+    if (!dto) return null;
+    const rawImages = Array.isArray(dto.images) ? dto.images : [];
+    const resolvedImages = rawImages.map(resolveProductImage).filter(Boolean);
+    const category = dto.category || "Accessories";
+    const pricePaise = Number(dto.price ?? dto.pricePaise ?? 0);
+    const fittingChargePaise = Number(dto.fittingCharge ?? dto.fittingChargePaise ?? 0);
+    return {
+      id: dto.id,
+      slug: dto.slug || dto.id,
+      name: dto.name || "Accessory",
+      brand: dto.brand || "ROYAL CAR ACCESSORIES",
+      category,
+      summary: dto.summary || "",
+      description: dto.description || dto.summary || "",
+      pricePaise,
+      mrpPaise: Number(dto.mrpPaise ?? pricePaise),
+      fittingChargePaise,
+      stock: Number(dto.stock ?? 0),
+      featured: Boolean(dto.featured),
+      recommended: Boolean(dto.recommended),
+      variants: Array.isArray(dto.variants) ? dto.variants : [],
+      specs: Array.isArray(dto.specs) ? dto.specs : [],
+      compatibility: dto.compatibility || "",
+      status: dto.status || "PUBLISHED",
+      images: resolvedImages,
+      image: resolvedImages[0] || "",
+      isAudio: /audio|stereo|speaker|tech/i.test(category + " " + (dto.name || "")),
+      createdAt: dto.createdAt || null,
+      updatedAt: dto.updatedAt || null
+    };
+  }
+
+  function mergeWithCatalogueSeed(normalizedApiProducts) {
+    const seed = Array.isArray(window.RACEX_CATALOGUE_SEED) ? window.RACEX_CATALOGUE_SEED : [];
+    const merged = [...normalizedApiProducts];
+    const seenSlugs = new Set(merged.map((p) => String(p.slug || "").toLowerCase()).filter(Boolean));
+    const seenNames = new Set(merged.map((p) => String(p.name || "").trim().toLowerCase()).filter(Boolean));
+    for (const rawSeed of seed) {
+      const normalizedSeed = normalizeProduct(rawSeed);
+      if (!normalizedSeed) continue;
+      const slugKey = String(normalizedSeed.slug || "").toLowerCase();
+      const nameKey = String(normalizedSeed.name || "").trim().toLowerCase();
+      if ((slugKey && seenSlugs.has(slugKey)) || (nameKey && seenNames.has(nameKey))) continue;
+      merged.push(normalizedSeed);
+      if (slugKey) seenSlugs.add(slugKey);
+      if (nameKey) seenNames.add(nameKey);
+    }
+    return merged;
+  }
+
+  function setProductsList(dtos) {
+    const normalized = (dtos || []).map(normalizeProduct).filter(Boolean);
+    const merged = mergeWithCatalogueSeed(normalized);
+    window.HUNTERZ_PRODUCTS = merged;
+    productsLoaded = true;
+    productsError = "";
+    try {
+      window.dispatchEvent(new CustomEvent("racex:products-ready", { detail: { count: merged.length } }));
+    } catch (_) {}
+    return merged;
+  }
+
+  function upsertProduct(dto) {
+    const norm = normalizeProduct(dto);
+    if (!norm) return null;
+    const list = window.HUNTERZ_PRODUCTS || [];
+    const idx = list.findIndex((p) => p.id === norm.id || p.slug === norm.slug);
+    if (idx >= 0) list[idx] = norm;
+    else list.push(norm);
+    window.HUNTERZ_PRODUCTS = list;
+    return norm;
+  }
+
+  async function loadProducts(force = false) {
+    if (productsPromise && !force) return productsPromise;
+    productsPromise = API.products
+      .list({ take: 60 })
+      .then((res) => setProductsList(res && res.products ? res.products : []))
+      .catch((err) => {
+        productsError = err && err.message ? err.message : "Could not load products from backend.";
+        if (Array.isArray(window.RACEX_CATALOGUE_SEED) && window.RACEX_CATALOGUE_SEED.length > 0) {
+          return setProductsList([]);
+        }
+        throw err;
+      })
+      .finally(() => {
+        productsPromise = null;
+      });
+    return productsPromise;
+  }
+
+  async function ensureProducts() {
+    if (productsLoaded && (window.HUNTERZ_PRODUCTS || []).length > 0) {
+      return window.HUNTERZ_PRODUCTS;
+    }
+    return loadProducts(false);
+  }
+
+  function getProducts() {
+    return window.HUNTERZ_PRODUCTS || [];
+  }
+
+  function getProduct(idOrSlug) {
+    const key = String(idOrSlug || "");
+    return getProducts().find((p) => p.id === key || p.slug === key) || null;
+  }
+
+  async function fetchProduct(slugOrId) {
+    let cached = getProduct(slugOrId);
+    if (!cached && !productsLoaded) {
+      await ensureProducts().catch(() => []);
+      cached = getProduct(slugOrId);
+    }
+    const lookupSlug = cached ? cached.slug : String(slugOrId || "");
+    if (!lookupSlug) return null;
+    try {
+      const res = await API.products.getBySlug(lookupSlug);
+      if (res && res.product) {
+        return upsertProduct(res.product);
+      }
+    } catch (err) {
+      if (cached) return cached;
+      if (err && err.status === 404) return null;
+      throw err;
+    }
+    return cached;
   }
 
   // ---- Validation helpers ----
@@ -90,7 +220,7 @@
 
   function validateGSTIN(gstin) {
     const clean = String(gstin || "").trim().toUpperCase();
-    if (!clean) return true; // optional field
+    if (!clean) return true;
     return /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(clean);
   }
 
@@ -137,33 +267,6 @@
     return year > curYear || (year === curYear && month >= curMonth);
   }
 
-  // ---- Password hashing (SubtleCrypto SHA-256 + per-user salt) ----
-  function generateSalt(bytes = 16) {
-    const arr = new Uint8Array(bytes);
-    if (window.crypto && window.crypto.getRandomValues) {
-      window.crypto.getRandomValues(arr);
-    } else {
-      for (let i = 0; i < bytes; i++) arr[i] = Math.floor(Math.random() * 256);
-    }
-    return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
-  }
-
-  async function hashPassword(password, salt) {
-    const input = salt + ":" + password;
-    if (window.crypto && window.crypto.subtle) {
-      const data = new TextEncoder().encode(input);
-      const digest = await window.crypto.subtle.digest("SHA-256", data);
-      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-    }
-    // Non-secure-context fallback (only used if opened outside localhost/https)
-    let h = 2166136261;
-    for (let i = 0; i < input.length; i++) {
-      h ^= input.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return "fnv1a_" + (h >>> 0).toString(16);
-  }
-
   function passwordStrength(pw) {
     if (!pw) return { label: "EMPTY", ok: false };
     if (pw.length < 8) return { label: "TOO SHORT (MIN 8 CHARS)", ok: false };
@@ -178,110 +281,145 @@
     return { label: "WEAK — ADD NUMBERS OR SYMBOLS", ok: true };
   }
 
-  // ---- Auth API (swap this object with real backend calls before launch) ----
+  // ---- Real Backend Auth State ----
+  let currentUser = null;
+  let sessionChecked = false;
+  let sessionPromise = null;
+  let cachedProviders = null;
+
+  function enrichUser(raw) {
+    if (!raw) return null;
+    const allAddr = readJSON(KEYS.ADDRESSES, {});
+    const savedAddress = allAddr && raw.id ? allAddr[raw.id] || null : null;
+    return {
+      ...raw,
+      mobile: raw.phone ? normalizeMobile(raw.phone) : "",
+      address: savedAddress
+    };
+  }
+
   const auth = {
-    getUsers() {
-      return readJSON(KEYS.USERS, []);
-    },
-
-    getSession() {
-      return readJSON(KEYS.SESSION, null);
-    },
-
     getUser() {
-      const session = this.getSession();
-      if (!session || !session.userId) return null;
-      return this.getUsers().find((u) => u.id === session.userId) || null;
+      return currentUser;
+    },
+
+    isSessionChecked() {
+      return sessionChecked;
+    },
+
+    isStaff() {
+      return Boolean(currentUser && (currentUser.role === "ADMIN" || currentUser.role === "STAFF"));
+    },
+
+    async refreshSession(force = false) {
+      if (sessionPromise && !force) return sessionPromise;
+      sessionPromise = API.auth
+        .session()
+        .then((res) => {
+          currentUser = res && res.user ? enrichUser(res.user) : null;
+          sessionChecked = true;
+          return currentUser;
+        })
+        .catch(() => {
+          sessionChecked = true;
+          return currentUser;
+        })
+        .finally(() => {
+          sessionPromise = null;
+        });
+      return sessionPromise;
+    },
+
+    async getProviders() {
+      if (cachedProviders) return cachedProviders;
+      try {
+        cachedProviders = await API.auth.providers();
+      } catch (_) {
+        cachedProviders = { google: false };
+      }
+      return cachedProviders;
     },
 
     async register({ name, email, mobile, password }) {
-      const users = this.getUsers();
-      const cleanEmail = String(email || "").trim().toLowerCase();
-      const cleanMobile = normalizeMobile(mobile);
-
-      if (users.some((u) => u.email === cleanEmail)) {
-        return { ok: false, field: "email", error: "An account with this email already exists." };
-      }
-      if (users.some((u) => u.mobile === cleanMobile)) {
-        return { ok: false, field: "mobile", error: "An account with this mobile number already exists." };
-      }
-
-      const salt = generateSalt();
-      const passwordHash = await hashPassword(password, salt);
-      const user = {
-        id: "USR-" + Date.now().toString(36).toUpperCase(),
+      const cleanPhone = normalizeMobile(mobile);
+      const payload = {
         name: String(name || "").trim(),
-        email: cleanEmail,
-        mobile: cleanMobile,
-        salt,
-        passwordHash,
-        address: null,
-        usedCoupons: [],
-        createdAt: new Date().toISOString()
+        email: String(email || "").trim().toLowerCase(),
+        password: String(password || ""),
+        ...(cleanPhone ? { phone: "+91 " + cleanPhone } : {})
       };
-
-      users.push(user);
-      writeJSON(KEYS.USERS, users);
-      writeJSON(KEYS.SESSION, { userId: user.id, loggedInAt: new Date().toISOString() });
-      return { ok: true, user };
+      try {
+        const res = await API.auth.signup(payload);
+        currentUser = res && res.user ? enrichUser(res.user) : null;
+        sessionChecked = true;
+        return { ok: true, user: currentUser };
+      } catch (err) {
+        const firstDetail = err && Array.isArray(err.details) && err.details[0] ? err.details[0] : null;
+        const field =
+          err && err.code === "EMAIL_TAKEN"
+            ? "email"
+            : firstDetail && firstDetail.field
+              ? firstDetail.field === "phone"
+                ? "mobile"
+                : firstDetail.field
+              : null;
+        return {
+          ok: false,
+          field,
+          error: (firstDetail && firstDetail.message) || (err && err.message) || "Signup failed."
+        };
+      }
     },
 
-    async login({ identifier, password }) {
-      const users = this.getUsers();
-      const raw = String(identifier || "").trim();
-      const lower = raw.toLowerCase();
-      const mob = normalizeMobile(raw);
-
-      const user = users.find((u) => u.email === lower || (mob.length === 10 && u.mobile === mob));
-      if (!user) {
-        return { ok: false, error: "No account matches that email or mobile number." };
+    async login({ email, identifier, password }) {
+      const cleanEmail = String(email || identifier || "").trim().toLowerCase();
+      try {
+        const res = await API.auth.login({
+          email: cleanEmail,
+          password: String(password || "")
+        });
+        currentUser = res && res.user ? enrichUser(res.user) : null;
+        sessionChecked = true;
+        return { ok: true, user: currentUser };
+      } catch (err) {
+        return {
+          ok: false,
+          error: (err && err.message) || "Sign in failed. Please check your credentials."
+        };
       }
-
-      const hash = await hashPassword(password, user.salt);
-      if (hash !== user.passwordHash) {
-        return { ok: false, error: "Incorrect password. Please try again." };
-      }
-
-      writeJSON(KEYS.SESSION, { userId: user.id, loggedInAt: new Date().toISOString() });
-      return { ok: true, user };
     },
 
-    logout() {
-      localStorage.removeItem(KEYS.SESSION);
+    async logout() {
+      try {
+        await API.auth.logout();
+      } catch (_) {
+        // Ignore if session already expired
+      }
+      currentUser = null;
+      sessionChecked = true;
     },
 
     saveAddress(address) {
-      const current = this.getUser();
-      if (!current) return;
-      const users = this.getUsers();
-      const idx = users.findIndex((u) => u.id === current.id);
-      if (idx === -1) return;
-      users[idx].address = address;
-      writeJSON(KEYS.USERS, users);
-    },
-
-    markCouponUsed(code) {
-      const current = this.getUser();
-      if (!current || !code) return;
-      const clean = String(code).trim().toUpperCase();
-      const users = this.getUsers();
-      const idx = users.findIndex((u) => u.id === current.id);
-      if (idx === -1) return;
-      if (!Array.isArray(users[idx].usedCoupons)) users[idx].usedCoupons = [];
-      if (!users[idx].usedCoupons.includes(clean)) {
-        users[idx].usedCoupons.push(clean);
-        writeJSON(KEYS.USERS, users);
-      }
+      if (!currentUser || !currentUser.id) return;
+      const allAddr = readJSON(KEYS.ADDRESSES, {});
+      allAddr[currentUser.id] = address;
+      writeJSON(KEYS.ADDRESSES, allAddr);
+      currentUser.address = address;
     }
   };
 
-  // ---- Cart & Coupon Logic ----
-  let lastCouponNotice = "";
-  let lastCouponNoticeOk = false;
-
+  // ---- Cart Logic ----
   function getCart() {
     const raw = readJSON(KEYS.CART, []);
     if (!Array.isArray(raw)) return [];
+    if (!productsLoaded) {
+      return raw
+        .filter((item) => item && typeof item.id === "string")
+        .map((item) => ({
+          id: item.id,
+          qty: Math.max(1, Math.min(window.HUNTERZ_CONFIG.store.maxQtyPerLine, parseInt(item.qty, 10) || 1))
+        }));
+    }
     const valid = [];
     for (const item of raw) {
       const prod = getProduct(item.id);
@@ -295,137 +433,10 @@
 
   function saveCart(items) {
     writeJSON(KEYS.CART, items);
-    revalidateAppliedCoupon(items);
   }
 
   function getCartCount() {
     return getCart().reduce((sum, item) => sum + item.qty, 0);
-  }
-
-  function getAppliedCouponCode() {
-    return readJSON(KEYS.COUPON, "");
-  }
-
-  function setAppliedCouponCode(code) {
-    if (code) writeJSON(KEYS.COUPON, String(code).trim().toUpperCase());
-    else localStorage.removeItem(KEYS.COUPON);
-  }
-
-  function evaluateCoupon(code, subtotalPaise) {
-    const clean = String(code || "").trim().toUpperCase();
-    if (!clean) {
-      return { valid: false, code: "", discountPaise: 0, message: "ENTER A COUPON CODE" };
-    }
-    const coupons = window.HUNTERZ_CONFIG.store.coupons || [];
-    const coupon = coupons.find((c) => c.code.toUpperCase() === clean);
-    if (!coupon) {
-      return { valid: false, code: clean, discountPaise: 0, message: "THAT CODE ISN'T VALID" };
-    }
-
-    // Expiry check (inclusive of expiry day)
-    if (coupon.expires) {
-      const expEnd = new Date(coupon.expires + "T23:59:59");
-      if (Date.now() > expEnd.getTime()) {
-        return { valid: false, code: clean, discountPaise: 0, message: "THIS CODE HAS EXPIRED" };
-      }
-    }
-
-    const user = auth.getUser();
-    if (coupon.requiresLogin && !user) {
-      return { valid: false, code: clean, discountPaise: 0, message: "LOG IN TO USE THIS CODE" };
-    }
-
-    if (coupon.oncePerUser && user && Array.isArray(user.usedCoupons) && user.usedCoupons.includes(clean)) {
-      return { valid: false, code: clean, discountPaise: 0, message: "YOU HAVE ALREADY USED THIS CODE" };
-    }
-
-    if (coupon.minOrder && subtotalPaise < coupon.minOrder) {
-      return {
-        valid: false,
-        code: clean,
-        discountPaise: 0,
-        message: "ORDER " + formatINR(coupon.minOrder) + " OR MORE TO USE THIS CODE"
-      };
-    }
-
-    let discountPaise = 0;
-    if (coupon.type === "percent") {
-      discountPaise = Math.round((subtotalPaise * coupon.value) / 100);
-      if (coupon.maxDiscount) {
-        discountPaise = Math.min(discountPaise, coupon.maxDiscount);
-      }
-    } else if (coupon.type === "flat") {
-      discountPaise = coupon.value;
-    }
-
-    discountPaise = Math.max(0, Math.min(discountPaise, subtotalPaise));
-    return {
-      valid: true,
-      code: clean,
-      coupon,
-      discountPaise,
-      message: clean + " APPLIED — YOU SAVE " + formatINR(discountPaise)
-    };
-  }
-
-  function revalidateAppliedCoupon(cartItems) {
-    const code = getAppliedCouponCode();
-    if (!code) return;
-    const subtotal = calcSubtotalPaise(cartItems || getCart());
-    if (subtotal === 0) {
-      setAppliedCouponCode("");
-      lastCouponNotice = "";
-      return;
-    }
-    const res = evaluateCoupon(code, subtotal);
-    if (!res.valid) {
-      setAppliedCouponCode("");
-      lastCouponNotice = code + " REMOVED: " + res.message;
-      lastCouponNoticeOk = false;
-    } else {
-      lastCouponNotice = res.message;
-      lastCouponNoticeOk = true;
-    }
-  }
-
-  function applyCoupon(code) {
-    const subtotal = calcSubtotalPaise(getCart());
-    if (subtotal === 0) {
-      lastCouponNotice = "ADD ITEMS TO YOUR CART BEFORE APPLYING A CODE";
-      lastCouponNoticeOk = false;
-      return { valid: false, message: lastCouponNotice };
-    }
-    const res = evaluateCoupon(code, subtotal);
-    if (res.valid) {
-      setAppliedCouponCode(res.code);
-      lastCouponNotice = res.message;
-      lastCouponNoticeOk = true;
-    } else {
-      lastCouponNotice = res.message;
-      lastCouponNoticeOk = false;
-    }
-    return res;
-  }
-
-  function removeCoupon() {
-    setAppliedCouponCode("");
-    lastCouponNotice = "";
-    lastCouponNoticeOk = false;
-  }
-
-  function getCouponNotice() {
-    return { text: lastCouponNotice, ok: lastCouponNoticeOk };
-  }
-
-  function clearCouponNotice() {
-    lastCouponNotice = "";
-  }
-
-  function calcSubtotalPaise(cartItems) {
-    return cartItems.reduce((sum, item) => {
-      const prod = getProduct(item.id);
-      return prod ? sum + prod.pricePaise * item.qty : sum;
-    }, 0);
   }
 
   function calcSummary(deliveryModeOverride) {
@@ -434,63 +445,37 @@
       .map((item) => {
         const product = getProduct(item.id);
         if (!product) return null;
+        const fittingChargePaise = product.fittingChargePaise || 0;
         return {
           ...product,
           qty: item.qty,
-          lineTotalPaise: product.pricePaise * item.qty
+          lineTotalPaise: product.pricePaise * item.qty,
+          lineFittingPaise: fittingChargePaise * item.qty
         };
       })
       .filter(Boolean);
 
     const subtotalPaise = detailedItems.reduce((sum, i) => sum + i.lineTotalPaise, 0);
-    const appliedCode = getAppliedCouponCode();
-    let couponEval = { valid: false, code: "", discountPaise: 0, message: "" };
-
-    if (appliedCode && subtotalPaise > 0) {
-      couponEval = evaluateCoupon(appliedCode, subtotalPaise);
-      if (!couponEval.valid) {
-        setAppliedCouponCode("");
-        lastCouponNotice = appliedCode + " REMOVED: " + couponEval.message;
-        lastCouponNoticeOk = false;
-        couponEval = { valid: false, code: "", discountPaise: 0, message: "" };
-      }
-    }
-
-    const discountPaise = couponEval.valid ? couponEval.discountPaise : 0;
+    const fittingPaise = detailedItems.reduce((sum, i) => sum + i.lineFittingPaise, 0);
     const cfgStore = window.HUNTERZ_CONFIG.store;
     const checkoutState = getCheckoutState();
-    const deliveryMode = deliveryModeOverride || (checkoutState.details && checkoutState.details.deliveryMode) || "delivery";
+    const deliveryMode =
+      deliveryModeOverride || (checkoutState.details && checkoutState.details.deliveryMode) || "pickup";
 
-    let deliveryPaise = 0;
-    if (subtotalPaise > 0) {
-      if (deliveryMode === "pickup") {
-        deliveryPaise = cfgStore.shipping.pickupFeePaise;
-      } else {
-        deliveryPaise = subtotalPaise >= cfgStore.shipping.freeAbovePaise ? 0 : cfgStore.shipping.flatFeePaise;
-      }
-    }
-
-    const afterDiscountPaise = Math.max(0, subtotalPaise - discountPaise);
-    const totalPaise = afterDiscountPaise + deliveryPaise;
-    // Prices are GST-inclusive (18%): extract included GST component
+    // Backend order total is strictly server-computed: subtotal + fitting
+    const totalPaise = subtotalPaise + fittingPaise;
     const gstRate = cfgStore.gstRate || 0.18;
-    const gstIncludedPaise = Math.round((afterDiscountPaise * gstRate) / (1 + gstRate));
-    const freeDeliveryRemainingPaise =
-      deliveryMode === "pickup"
-        ? 0
-        : Math.max(0, cfgStore.shipping.freeAbovePaise - subtotalPaise);
+    const gstIncludedPaise = Math.round((totalPaise * gstRate) / (1 + gstRate));
 
     return {
       items: detailedItems,
       itemCount: detailedItems.reduce((s, i) => s + i.qty, 0),
       subtotalPaise,
-      couponCode: couponEval.valid ? couponEval.code : "",
-      discountPaise,
+      fittingPaise,
       deliveryMode,
-      deliveryPaise,
+      deliveryPaise: 0,
       gstIncludedPaise,
-      totalPaise,
-      freeDeliveryRemainingPaise
+      totalPaise
     };
   }
 
@@ -499,7 +484,7 @@
     if (!prod || prod.stock <= 0) return { ok: false, reason: "Out of stock" };
     const maxAllowed = Math.min(prod.stock, window.HUNTERZ_CONFIG.store.maxQtyPerLine);
     const cart = getCart();
-    const existing = cart.find((i) => i.id === productId);
+    const existing = cart.find((i) => i.id === prod.id);
     let clamped = false;
     if (existing) {
       const next = existing.qty + qty;
@@ -508,7 +493,7 @@
     } else {
       const next = Math.max(1, qty);
       if (next > maxAllowed) clamped = true;
-      cart.push({ id: productId, qty: Math.min(maxAllowed, next) });
+      cart.push({ id: prod.id, qty: Math.min(maxAllowed, next) });
     }
     saveCart(cart);
     return { ok: true, clamped, maxAllowed };
@@ -516,15 +501,15 @@
 
   function updateQty(productId, nextQty) {
     const prod = getProduct(productId);
-    if (!prod) return;
+    const targetId = prod ? prod.id : productId;
     const cart = getCart();
     if (nextQty <= 0) {
-      const filtered = cart.filter((i) => i.id !== productId);
-      saveCart(filtered);
+      saveCart(cart.filter((i) => i.id !== targetId));
       return;
     }
+    if (!prod) return;
     const maxAllowed = Math.min(prod.stock, window.HUNTERZ_CONFIG.store.maxQtyPerLine);
-    const item = cart.find((i) => i.id === productId);
+    const item = cart.find((i) => i.id === targetId);
     if (item) {
       item.qty = Math.max(1, Math.min(maxAllowed, nextQty));
       saveCart(cart);
@@ -532,14 +517,13 @@
   }
 
   function removeItem(productId) {
-    const filtered = getCart().filter((i) => i.id !== productId);
-    saveCart(filtered);
+    const prod = getProduct(productId);
+    const targetId = prod ? prod.id : productId;
+    saveCart(getCart().filter((i) => i.id !== targetId));
   }
 
   function clearCart() {
     localStorage.removeItem(KEYS.CART);
-    localStorage.removeItem(KEYS.COUPON);
-    lastCouponNotice = "";
   }
 
   // ---- Checkout persistence (never stores card number, CVV, expiry or UPI PIN) ----
@@ -553,21 +537,17 @@
         name: saved.name || (user ? user.name : ""),
         mobile: saved.mobile || (user ? user.mobile : ""),
         email: saved.email || (user ? user.email : ""),
+        vehicle: saved.vehicle || "",
         address1: saved.address1 || "",
         address2: saved.address2 || "",
         city: saved.city || "Vijayawada",
         state: saved.state || "Andhra Pradesh",
         pin: saved.pin || "",
         gstin: saved.gstin || "",
-        deliveryMode: "delivery",
-        billingSame: true,
-        billingAddress1: "",
-        billingCity: "",
-        billingState: "Andhra Pradesh",
-        billingPin: "",
+        deliveryMode: "pickup",
         note: ""
       },
-      paymentMethod: "upi", // upi | netbanking | card
+      paymentMethod: "studio", // studio | upi | netbanking | card
       paymentMeta: {
         upiId: "",
         upiApp: "",
@@ -586,7 +566,9 @@
       step: Math.min(3, Math.max(1, parseInt(saved.step, 10) || 1)),
       guestMode: Boolean(saved.guestMode),
       details: { ...base.details, ...(saved.details || {}) },
-      paymentMethod: ["upi", "netbanking", "card"].includes(saved.paymentMethod) ? saved.paymentMethod : "upi",
+      paymentMethod: ["studio", "upi", "netbanking", "card"].includes(saved.paymentMethod)
+        ? saved.paymentMethod
+        : "studio",
       paymentMeta: { ...base.paymentMeta, ...(saved.paymentMeta || {}) }
     };
   }
@@ -599,7 +581,6 @@
       details: { ...current.details, ...(partial.details || {}) },
       paymentMeta: { ...current.paymentMeta, ...(partial.paymentMeta || {}) }
     };
-    // Enforce card safety: never persist raw card number, CVV, expiry, or UPI PIN
     delete next.cardNumber;
     delete next.cvv;
     delete next.expiry;
@@ -612,149 +593,137 @@
     localStorage.removeItem(KEYS.CHECKOUT);
   }
 
-  // ---- Orders ----
-  function generateOrderId() {
-    const seq = (readJSON(KEYS.ORDER_SEQ, 122) || 122) + 1;
-    writeJSON(KEYS.ORDER_SEQ, seq);
-    const year = new Date().getFullYear();
-    return "RCA-" + year + "-" + String(seq).padStart(6, "0");
-  }
-
-  function getAllOrders() {
-    return readJSON(KEYS.ORDERS, []);
-  }
-
-  function getOrderById(orderId) {
-    return getAllOrders().find((o) => o.id === orderId) || null;
-  }
-
-  function getOrdersForCurrentUser() {
+  // ---- Orders (Real Backend API) ----
+  function recordRecentOrder(order) {
+    if (!order || !order.code) return;
     const user = auth.getUser();
-    if (!user) return [];
-    return getAllOrders()
-      .filter((o) => o.userId === user.id || (o.address && o.address.email === user.email))
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const bucketKey = user && user.id ? user.id : "guest";
+    const map = readJSON(KEYS.RECENT_ORDERS, {});
+    const list = Array.isArray(map[bucketKey]) ? map[bucketKey] : [];
+    const filtered = list.filter((entry) => entry && entry.code !== order.code);
+    filtered.unshift({
+      code: order.code,
+      total: order.total,
+      status: order.status,
+      itemCount: Array.isArray(order.items) ? order.items.length : 0,
+      createdAt: order.createdAt
+    });
+    map[bucketKey] = filtered.slice(0, 20);
+    writeJSON(KEYS.RECENT_ORDERS, map);
   }
 
-  function createOrder(checkoutState) {
-    const summary = calcSummary(checkoutState.details.deliveryMode);
-    if (summary.items.length === 0) return null;
-
+  function getRecentOrders() {
     const user = auth.getUser();
-    const pm = checkoutState.paymentMethod;
-    let paymentLabel = "UPI";
-    if (pm === "upi") {
-      paymentLabel = "UPI (" + (checkoutState.paymentMeta.upiId || "Demo UPI") + ")";
-    } else if (pm === "netbanking") {
-      paymentLabel = "Netbanking (" + (checkoutState.paymentMeta.bank || "Bank") + ")";
-    } else if (pm === "card") {
-      const net = checkoutState.paymentMeta.cardNetwork ? checkoutState.paymentMeta.cardNetwork + " " : "";
-      const last4 = checkoutState.paymentMeta.cardLast4 || "XXXX";
-      paymentLabel = "Card (" + net + "•••• " + last4 + ")";
+    const bucketKey = user && user.id ? user.id : "guest";
+    const map = readJSON(KEYS.RECENT_ORDERS, {});
+    return Array.isArray(map[bucketKey]) ? map[bucketKey] : [];
+  }
+
+  function buildOrderNotes(details, paymentMethod, paymentMeta) {
+    const parts = [];
+    parts.push("Mode: " + (details.deliveryMode === "pickup" ? "Store pickup & fitting" : "Delivery"));
+    if (details.deliveryMode !== "pickup" && details.address1) {
+      const addr = [
+        details.address1,
+        details.address2,
+        details.city,
+        details.state,
+        details.pin
+      ]
+        .filter(Boolean)
+        .join(", ");
+      parts.push("Address: " + addr);
+    }
+    if (details.gstin) parts.push("GSTIN: " + details.gstin);
+    if (paymentMethod === "studio") parts.push("Payment: Pay at studio");
+    else if (paymentMethod === "upi") parts.push("Payment pref: UPI (" + (paymentMeta.upiId || "UPI") + ")");
+    else if (paymentMethod === "netbanking") parts.push("Payment pref: Netbanking (" + (paymentMeta.bank || "Bank") + ")");
+    else if (paymentMethod === "card") parts.push("Payment pref: Card (•••• " + (paymentMeta.cardLast4 || "XXXX") + ")");
+    if (details.note) parts.push("Note: " + details.note);
+    return parts.join(" | ").slice(0, 1000);
+  }
+
+  async function placeOrder(checkoutState) {
+    const cart = getCart();
+    if (cart.length === 0) {
+      return { ok: false, error: "Your cart is empty." };
     }
 
-    const order = {
-      id: generateOrderId(),
-      createdAt: new Date().toISOString(),
-      userId: user ? user.id : null,
-      guestEmail: user ? null : checkoutState.details.email,
-      status: "Confirmed",
-      paymentMode: window.HUNTERZ_CONFIG.store.PAYMENT_MODE,
-      paymentMethod: paymentLabel,
-      paymentMethodCode: pm,
-      cardLast4: pm === "card" ? checkoutState.paymentMeta.cardLast4 || "" : "",
-      items: summary.items.map((item) => ({
-        id: item.id,
-        name: item.name,
-        brand: item.brand,
-        qty: item.qty,
-        pricePaise: item.pricePaise,
-        lineTotalPaise: item.lineTotalPaise
-      })),
-      address: {
-        name: checkoutState.details.name,
-        mobile: normalizeMobile(checkoutState.details.mobile),
-        email: String(checkoutState.details.email || "").trim().toLowerCase(),
-        address1: checkoutState.details.address1,
-        address2: checkoutState.details.address2,
-        city: checkoutState.details.city,
-        state: checkoutState.details.state,
-        pin: checkoutState.details.pin,
-        gstin: String(checkoutState.details.gstin || "").trim().toUpperCase(),
-        deliveryMode: checkoutState.details.deliveryMode,
-        billingSame: checkoutState.details.billingSame,
-        billingAddress1: checkoutState.details.billingAddress1,
-        billingCity: checkoutState.details.billingCity,
-        billingState: checkoutState.details.billingState,
-        billingPin: checkoutState.details.billingPin,
-        note: checkoutState.details.note
-      },
-      couponUsed: summary.couponCode || null,
-      subtotalPaise: summary.subtotalPaise,
-      discountPaise: summary.discountPaise,
-      deliveryPaise: summary.deliveryPaise,
-      gstIncludedPaise: summary.gstIncludedPaise,
-      totalPaise: summary.totalPaise
+    const d = checkoutState.details;
+    const cleanPhone = normalizeMobile(d.mobile);
+    const payload = {
+      name: String(d.name || "").trim(),
+      phone: cleanPhone ? "+91 " + cleanPhone : String(d.mobile || "").trim(),
+      ...(d.email && String(d.email).trim() ? { email: String(d.email).trim().toLowerCase() } : {}),
+      ...(d.vehicle && String(d.vehicle).trim() ? { vehicle: String(d.vehicle).trim().slice(0, 80) } : {}),
+      notes: buildOrderNotes(d, checkoutState.paymentMethod, checkoutState.paymentMeta || {}),
+      items: cart.map((item) => ({
+        productId: item.id,
+        quantity: item.qty
+      }))
     };
 
-    const all = getAllOrders();
-    all.unshift(order);
-    writeJSON(KEYS.ORDERS, all);
-
-    if (user) {
-      auth.saveAddress({
-        name: order.address.name,
-        mobile: order.address.mobile,
-        email: order.address.email,
-        address1: order.address.address1,
-        address2: order.address.address2,
-        city: order.address.city,
-        state: order.address.state,
-        pin: order.address.pin,
-        gstin: order.address.gstin
-      });
-      if (order.couponUsed) {
-        const couponCfg = (window.HUNTERZ_CONFIG.store.coupons || []).find(
-          (c) => c.code.toUpperCase() === order.couponUsed
-        );
-        if (couponCfg && couponCfg.oncePerUser) {
-          auth.markCouponUsed(order.couponUsed);
-        }
+    try {
+      const res = await API.orders.create(payload);
+      const order = res && res.order ? res.order : null;
+      if (!order) {
+        return { ok: false, error: "Order confirmation was not returned by server." };
       }
-    }
 
-    clearCart();
-    clearCheckoutState();
+      if (auth.getUser()) {
+        auth.saveAddress({
+          name: d.name,
+          mobile: cleanPhone,
+          email: String(d.email || "").trim().toLowerCase(),
+          vehicle: d.vehicle || "",
+          address1: d.address1 || "",
+          address2: d.address2 || "",
+          city: d.city || "Vijayawada",
+          state: d.state || "Andhra Pradesh",
+          pin: d.pin || "",
+          gstin: String(d.gstin || "").trim().toUpperCase()
+        });
+      }
+
+      recordRecentOrder(order);
+      clearCart();
+      clearCheckoutState();
+      return { ok: true, order };
+    } catch (err) {
+      const firstDetail = err && Array.isArray(err.details) && err.details[0] ? err.details[0] : null;
+      return {
+        ok: false,
+        code: err && err.code ? err.code : "ORDER_FAILED",
+        error: (firstDetail && firstDetail.message) || (err && err.message) || "Could not place order."
+      };
+    }
+  }
+
+  async function fetchOrderByCode(code) {
+    const cleanCode = String(code || "").trim().toUpperCase();
+    if (!cleanCode) return null;
+    const res = await API.orders.getByCode(cleanCode);
+    const order = res && res.order ? res.order : null;
+    if (order) recordRecentOrder(order);
     return order;
   }
 
-  /**
-   * Documented Payment Gateway Hook
-   * --------------------------------------------------------------------------
-   * Plug in Razorpay, PhonePe, PayU, or Cashfree here when switching
-   * `HUNTERZ_CONFIG.store.PAYMENT_MODE` from "demo" to "live".
-   *
-   * IMPORTANT: A live integration REQUIRES a backend server to:
-   *  1. Recalculate totals, coupon eligibility, and inventory on the server.
-   *  2. Create a gateway order/session using your secret API key.
-   *  3. Verify the webhook / cryptographic payment signature before marking
-   *     the order Confirmed.
-   *
-   * @param {Object} orderDraft - Server-bound draft containing order items & totals
-   * @returns {Promise<{ok: boolean, error?: string}>}
-   */
-  async function startRealPayment(orderDraft) {
-    void orderDraft;
-    return {
-      ok: false,
-      error: "Live gateway is not connected yet. Set PAYMENT_MODE to 'demo' or wire startRealPayment(order) to your backend."
-    };
+  async function submitEnquiry(payload) {
+    return API.enquiries.create(payload);
   }
 
   window.HUNTERZ_STORE = {
     formatINR,
     discountPercent,
+    resolveProductImage,
+    normalizeProduct,
+    loadProducts,
+    ensureProducts,
+    isProductsLoaded: () => productsLoaded,
+    getProductsError: () => productsError,
+    getProducts,
     getProduct,
+    fetchProduct,
     normalizeMobile,
     validateMobile,
     validateEmail,
@@ -772,18 +741,13 @@
     updateQty,
     removeItem,
     clearCart,
-    getAppliedCouponCode,
-    applyCoupon,
-    removeCoupon,
-    getCouponNotice,
-    clearCouponNotice,
     calcSummary,
     getCheckoutState,
     saveCheckoutState,
     clearCheckoutState,
-    getOrderById,
-    getOrdersForCurrentUser,
-    createOrder,
-    startRealPayment
+    placeOrder,
+    fetchOrderByCode,
+    getRecentOrders,
+    submitEnquiry
   };
 })();

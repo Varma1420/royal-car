@@ -1,0 +1,13 @@
+{
+  "name": "royal-car-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Royal Car Accessories storefront with /api proxy to car-main/backend",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
