@@ -14,7 +14,7 @@ window.HUNTERZ_CONFIG = {
     name: "ROYAL CAR ACCESSORIES",
     shortName: "ROYAL CAR ACCESSORIES",
     tagline: "Car Accessories · Vijayawada",
-    logoPath: "assets/logo/racex-logo.png?v=20261218a",
+    logoPath: "assets/logo/racex-logo.png?v=20261218q",
     copyright: "Copyright © 2026 ROYAL CAR ACCESSORIES."
   },
 
