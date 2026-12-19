@@ -67,6 +67,7 @@
   let lastScrollY = window.scrollY;
   let homeEffectsActive = false;
   let rafId = null;
+  let flameRafId = null;
   let grainTimer = null;
   let preloaderStarted = false;
   let preloaderFinished = false;
@@ -103,23 +104,88 @@
   const serviceSectionState = { entered: false, activeIndex: 0 };
   let serviceCleanupFn = null;
 
+  const SHOWCASE_ACCESSORY_MEDIA = {
+    "Android Systems": {
+      image: "assets/images/showcase-acc/android-systems.jpg",
+      kicker: "INFOTAINMENT",
+      categoryType: "INFOTAINMENT",
+      collection: "X1 4+64 · 2+32 · CarPlay",
+      fitment: "UNIVERSAL DASH FIT",
+      desc: "Flush-mounted automotive touchscreen infotainment systems engineered for sleek dashboard integration and seamless smartphone connectivity."
+    },
+    "LED Headlight Bulbs": {
+      image: "assets/images/showcase-acc/led-headlight-bulbs.jpg",
+      kicker: "LIGHTING",
+      categoryType: "AUTOMOTIVE LIGHTING",
+      collection: "6000K White · 4500K Warm",
+      fitment: "MULTI-SOCKET CARS",
+      desc: "High-output precision LED headlight bulb kits engineered for sharp beam focus, thermal stability and confident night visibility."
+    },
+    "LED Projectors": {
+      image: "assets/images/showcase-acc/led-projectors.jpg",
+      kicker: "OPTICS",
+      categoryType: "PROJECTOR OPTICS",
+      collection: "Bi-LED Tri · Double Laser",
+      fitment: "CUSTOM HEADLIGHT FIT",
+      desc: "3-inch Bi-LED automotive projector units delivering sharp optical cutoff lines and weather-sealed nighttime clarity."
+    },
+    "Glass Films": {
+      image: "assets/images/showcase-acc/glass-films.jpg",
+      kicker: "PROTECTION",
+      categoryType: "GLASS PROTECTION",
+      collection: "RXC 5-Yr · RXG 3-Yr Film",
+      fitment: "FULL CABIN GLAZING",
+      desc: "Optical-grade automotive window tint and solar-control films crafted to reduce cabin heat and glare while preserving clarity."
+    },
+    "Car Speakers": {
+      image: "assets/images/showcase-acc/car-speakers.jpg",
+      kicker: "AUDIO",
+      categoryType: "CAR AUDIO",
+      collection: "3-Way · Model 62C · 60C",
+      fitment: "ALL DOOR & CABIN BAYS",
+      desc: "Coaxial speakers, multi-way component drivers and subwoofers tuned for crisp acoustic detail and punchy cabin bass."
+    },
+    "Car Mats": {
+      image: "assets/images/showcase-acc/car-mats.jpg",
+      kicker: "INTERIOR",
+      categoryType: "FLOOR PROTECTION",
+      collection: "7D · 5D · 3D Floor Liners",
+      fitment: "CUSTOM CABIN FIT",
+      desc: "Tailored 3D and 7D quilted automotive floor mats contoured for edge-to-edge interior cleanliness and durable elegance."
+    },
+    "Steering Accessories": {
+      image: "assets/images/showcase-acc/steering-accessories.jpg",
+      kicker: "COCKPIT",
+      categoryType: "STEERING TRIM",
+      collection: "Leather Wraps · Carbon",
+      fitment: "CUSTOM STEERING WHEELS",
+      desc: "Hand-stitched leather steering wraps, forged carbon accents and sport grip covers crafted for tactile driving precision."
+    },
+    "Pillows & Headrests": {
+      image: "assets/images/showcase-acc/pillows-headrests.jpg",
+      kicker: "COMFORT",
+      categoryType: "CABIN COMFORT",
+      collection: "Neck Pillows · Cushions",
+      fitment: "UNIVERSAL SEAT FIT",
+      desc: "Ergonomic suede neck pillows and contoured seat cushions tailored for supportive posture on every journey."
+    }
+  };
+
   function preloadServiceImages() {
-    CFG.services
-      .filter((s) => s.featured && s.image)
-      .forEach((srv) => {
-        if (serviceImageCache.has(srv.image)) return;
-        const img = new Image();
-        img.decoding = "async";
-        img.src = srv.image;
-        const warm = () => {
-          if (typeof img.decode === "function") {
-            img.decode().catch(() => { });
-          }
-        };
-        if (img.complete) warm();
-        else img.addEventListener("load", warm, { once: true });
-        serviceImageCache.set(srv.image, img);
-      });
+    Object.values(SHOWCASE_ACCESSORY_MEDIA).forEach((entry) => {
+      if (!entry || !entry.image || serviceImageCache.has(entry.image)) return;
+      const img = new Image();
+      img.decoding = "async";
+      img.src = entry.image;
+      const warm = () => {
+        if (typeof img.decode === "function") {
+          img.decode().catch(() => { });
+        }
+      };
+      if (img.complete) warm();
+      else img.addEventListener("load", warm, { once: true });
+      serviceImageCache.set(entry.image, img);
+    });
   }
 
   // ---- Utilities ----
@@ -754,6 +820,348 @@
     ctx.putImageData(imgData, rx, ry);
   }
 
+  function createHeroGoldRenderer(canvas) {
+    if (!canvas) return null;
+    const gl =
+      canvas.getContext("webgl", { alpha: false, antialias: false, powerPreference: "high-performance", preserveDrawingBuffer: false }) ||
+      canvas.getContext("experimental-webgl", { alpha: false, antialias: false });
+    if (!gl) return null;
+
+    const vertSrc = `
+      attribute vec2 aPos;
+      varying vec2 vUv;
+      void main() {
+        vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);
+        gl_Position = vec4(aPos, 0.0, 1.0);
+      }
+    `;
+
+    const fragSrc = `
+      precision mediump float;
+      varying vec2 vUv;
+      uniform sampler2D uTex;
+      uniform vec2 uCanvasSize;
+      uniform vec2 uImgSize;
+      uniform float uTime;
+      uniform float uFrameIdx;
+      uniform float uIsPortrait;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float noise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+        for (int i = 0; i < 4; i++) {
+          v += a * noise(p);
+          p = rot * p * 2.04 + vec2(11.3, 7.1);
+          a *= 0.5;
+        }
+        return v;
+      }
+
+      // Rich burnished Metallic Gold palette (deep bronze -> antique gold -> royal gold -> warm champagne peak)
+      // Carefully balanced so highlights gleam like real molten gold and never clip into lemon yellow.
+      vec3 goldRamp(float e) {
+        vec3 cVoid   = vec3(0.014, 0.009, 0.004); // Obsidian void between flames
+        vec3 cBronze = vec3(0.235, 0.141, 0.024); // #3C2406 dark burnished bronze
+        vec3 cAntiq  = vec3(0.478, 0.310, 0.055); // #7A4F0E deep antique gold
+        vec3 cDeep   = vec3(0.678, 0.482, 0.086); // #AD7B16 deep metallic gold
+        vec3 cRoyal  = vec3(0.812, 0.624, 0.176); // #CF9F2D rich royal gold
+        vec3 cSpec   = vec3(0.925, 0.776, 0.345); // #ECC658 warm reflective gold highlight
+
+        vec3 col = mix(cVoid, cBronze, smoothstep(0.05, 0.26, e));
+        col = mix(col, cAntiq,  smoothstep(0.24, 0.48, e));
+        col = mix(col, cDeep,   smoothstep(0.46, 0.70, e));
+        col = mix(col, cRoyal,  smoothstep(0.68, 0.88, e));
+        col = mix(col, cSpec,   smoothstep(0.86, 1.00, e));
+        return col;
+      }
+
+      float inBox(vec2 uv, vec4 b, float feather) {
+        float x = smoothstep(b.x - feather, b.x, uv.x) * (1.0 - smoothstep(b.z, b.z + feather, uv.x));
+        float y = smoothstep(b.y - feather, b.y, uv.y) * (1.0 - smoothstep(b.w, b.w + feather, uv.y));
+        return x * y;
+      }
+
+      float ellipseMask(vec2 uv, vec2 c, vec2 r, float feather) {
+        vec2 d = (uv - c) / max(r, vec2(0.001));
+        return 1.0 - smoothstep(1.0 - feather, 1.0 + feather, length(d));
+      }
+
+      void main() {
+        vec2 uv = vUv;
+        float cAspect = uCanvasSize.x / max(uCanvasSize.y, 1.0);
+        float iAspect = uImgSize.x / max(uImgSize.y, 1.0);
+
+        vec2 imgUv = uv;
+        float edgeAlpha = 1.0;
+
+        if (uIsPortrait < 0.5) {
+          // Desktop landscape: exact full-bleed cover fit
+          if (cAspect > iAspect) {
+            float sy = iAspect / cAspect;
+            imgUv.y = 0.5 + (uv.y - 0.5) * sy;
+          } else {
+            float sx = cAspect / iAspect;
+            imgUv.x = 0.5 + (uv.x - 0.5) * sx;
+          }
+        } else {
+          // Mobile portrait: uncropped car cleanly scaled + feathered into obsidian gold studio
+          float drawW = 1.22;
+          float drawH = (drawW * cAspect) / iAspect;
+          float topY = max(0.16, 0.265);
+          imgUv.x = 0.5 + (uv.x - 0.5) / drawW;
+          imgUv.y = (uv.y - topY) / drawH;
+          float inside = step(0.0, imgUv.y) * step(imgUv.y, 1.0);
+          float topFade = smoothstep(0.0, 0.20, imgUv.y);
+          float botFade = 1.0 - smoothstep(0.80, 1.0, imgUv.y);
+          edgeAlpha = inside * topFade * botFade;
+        }
+
+        // Remove faint grey corner sparkle watermark in bottom-right corner
+        vec2 sampleUv = clamp(imgUv, 0.0, 1.0);
+        float wmMask = inBox(sampleUv, vec4(0.876, 0.785, 0.934, 0.906), 0.014);
+        vec3 rawCol = texture2D(uTex, sampleUv).rgb;
+        if (wmMask > 0.01) {
+          vec3 cleanFloor = texture2D(uTex, clamp(sampleUv - vec2(0.075, 0.0), 0.0, 1.0)).rgb;
+          rawCol = mix(rawCol, cleanFloor, wmMask);
+        }
+
+        // Clip-aware car silhouette & red tail-light protection masks (verified across f2..f5)
+        float f = uFrameIdx;
+        float t2 = clamp(f / 95.0, 0.0, 1.0);
+        float t3 = clamp((f - 96.0) / 95.0, 0.0, 1.0);
+        float w2 = 1.0 - smoothstep(78.0, 96.0, f);
+        float w3 = smoothstep(78.0, 96.0, f) * (1.0 - smoothstep(174.0, 192.0, f));
+        float w4 = smoothstep(174.0, 192.0, f) * (1.0 - smoothstep(270.0, 288.0, f));
+        float w5 = smoothstep(270.0, 288.0, f);
+
+        // Car body silhouette mask (blocks live smoke overlay from washing over the glossy jet-black paint)
+        vec2 c2 = vec2(0.50, 0.58); vec2 r2 = mix(vec2(0.215, 0.245), vec2(0.088, 0.115), t2);
+        vec2 c3 = vec2(0.49, 0.57); vec2 r3 = mix(vec2(0.088, 0.115), vec2(0.335, 0.185), t3);
+        vec2 c4 = vec2(0.49, 0.56); vec2 r4 = vec2(0.335, 0.205);
+        vec2 c5 = vec2(0.50, 0.57); vec2 r5 = vec2(0.305, 0.235);
+
+        float carMask = clamp(
+          ellipseMask(sampleUv, c2, r2, 0.22) * w2 +
+          ellipseMask(sampleUv, c3, r3, 0.22) * w3 +
+          ellipseMask(sampleUv, c4, r4, 0.22) * w4 +
+          ellipseMask(sampleUv, c5, r5, 0.22) * w5,
+          0.0, 1.0
+        );
+
+        // Exact pixel separation: keep pure jet-black paint, cool-white headlights & badges neutral;
+        // convert ALL red/pink flames, smoke, road speckles & body reflections into metallic gold,
+        // preserving ONLY the actual rear LED tail lights scaled cleanly with the vehicle.
+        float luma = dot(rawCol, vec3(0.2126, 0.7152, 0.0722));
+        float maxC = max(rawCol.r, max(rawCol.g, rawCol.b));
+        float minC = min(rawCol.r, min(rawCol.g, rawCol.b));
+        float sat = (maxC - minC) / max(maxC, 0.0001);
+        float rExcess = max(0.0, rawCol.r - max(rawCol.g, rawCol.b));
+        // Protect ONLY true cool/neutral whites & blues (headlights, BMW roundel, chrome) — NEVER pink/red glow!
+        float isCoolWhite = smoothstep(0.74, 0.92, rawCol.b / max(rawCol.r, 0.001)) * smoothstep(0.72, 0.90, rawCol.g / max(rawCol.r, 0.001));
+
+        // Local darkness check (4 samples): actual LED tail lights sit embedded in dark trunk paint
+        float lUp    = dot(texture2D(uTex, clamp(sampleUv + vec2(0.0, -0.022), 0.0, 1.0)).rgb, vec3(0.2126, 0.7152, 0.0722));
+        float lDown  = dot(texture2D(uTex, clamp(sampleUv + vec2(0.0,  0.022), 0.0, 1.0)).rgb, vec3(0.2126, 0.7152, 0.0722));
+        float lLeft  = dot(texture2D(uTex, clamp(sampleUv + vec2(-0.022, 0.0), 0.0, 1.0)).rgb, vec3(0.2126, 0.7152, 0.0722));
+        float lRight = dot(texture2D(uTex, clamp(sampleUv + vec2( 0.022, 0.0), 0.0, 1.0)).rgb, vec3(0.2126, 0.7152, 0.0722));
+        float minNeigh = min(min(lUp, lDown), min(lLeft, lRight));
+        float onDarkCarBody = 1.0 - smoothstep(0.04, 0.11, minNeigh);
+
+        // Scale-tracked rear LED tail-light ellipses (zero overlap with roof, bonnet, side doors, or smoke!)
+        float zoom2 = mix(1.0, 0.36, t2);
+        vec2 tailC2 = vec2(0.50, 0.548);
+        vec2 tailR2 = vec2(0.185, 0.036) * zoom2;
+        float tailZone2 = ellipseMask(sampleUv, tailC2, tailR2, 0.25) * (1.0 - ellipseMask(sampleUv, tailC2, vec2(0.036 * zoom2, 0.05), 0.2));
+
+        vec2 tailC3 = mix(vec2(0.50, 0.558), vec2(0.185, 0.535), t3);
+        vec2 tailR3 = mix(vec2(0.068, 0.022), vec2(0.055, 0.024), t3);
+        float tailZone3 = ellipseMask(sampleUv, tailC3, tailR3, 0.25);
+
+        float tailZone4 = ellipseMask(sampleUv, vec2(0.175, 0.535), vec2(0.048, 0.024), 0.25);
+        float tailZone = clamp(tailZone2 * w2 + tailZone3 * w3 + tailZone4 * w4, 0.0, 1.0);
+
+        float isTailLed = tailZone * onDarkCarBody * smoothstep(0.46, 0.68, rawCol.r) * smoothstep(0.62, 0.86, sat) * (1.0 - smoothstep(0.16, 0.34, rawCol.g));
+
+        // Convert ALL red/crimson/pink environmental flames, smoke, road speckles & body reflections to metallic gold
+        float isFlameRed = smoothstep(0.020, 0.11, rExcess) * smoothstep(0.14, 0.42, sat) * (1.0 - isCoolWhite);
+        float goldSelect = isFlameRed * (1.0 - isTailLed);
+
+        // Real continuous domain-warped fBM fire & volumetric smoke field (runs independently of scroll!)
+        vec2 fireP = vec2((uv.x - 0.5) * 3.1 * (uIsPortrait > 0.5 ? 0.72 : 1.0), (1.0 - uv.y) * 2.5);
+        vec2 q = vec2(
+          fbm(fireP + vec2(0.0, -uTime * 0.26)),
+          fbm(fireP + vec2(5.2, -uTime * 0.34 + 1.3))
+        );
+        vec2 r = vec2(
+          fbm(fireP + 2.3 * q + vec2(1.7, -uTime * 0.48)),
+          fbm(fireP + 2.3 * q + vec2(8.3, -uTime * 0.62))
+        );
+        float smokeField = fbm(fireP * 1.2 + 1.8 * r + vec2(0.0, -uTime * 0.24));
+        float rawFlame = fbm(fireP * 1.75 + 2.2 * r + vec2(0.0, -uTime * 0.60));
+        float flameRidge = pow(clamp(1.0 - abs(rawFlame * 2.0 - 1.0), 0.0, 1.0), 2.35);
+        float liveEnergy = clamp(smokeField * 0.48 + flameRidge * 0.68, 0.0, 1.0);
+
+        // Transform existing flame/smoke/reflection pixels into high-contrast burnished metallic gold
+        float rawE = clamp(max(luma * 1.04, rawCol.r * 0.86 - 0.08), 0.0, 1.0);
+        float flameE = pow(smoothstep(0.11, 0.96, rawE), 1.32);
+        float surge = mix(0.86, 0.70 + 0.36 * liveEnergy, 1.0 - carMask * 0.90);
+        vec3 bakedGold = goldRamp(clamp(flameE * surge, 0.0, 0.98));
+
+        // Preserve glossy neutral jet black & white badges/headlights/red LEDs intact
+        vec3 baseCol = mix(rawCol, bakedGold, goldSelect);
+
+        // Keep car body black deep & neutral (zero yellow haze on paint, windows, or diffuser)
+        float pureBlackKeep = carMask * (1.0 - smoothstep(0.04, 0.16, maxC));
+        baseCol = mix(baseCol, rawCol * 0.90, pureBlackKeep);
+
+        // Independent volumetric metallic-gold fire & bronze smoke billowing behind flanks & floor
+        float bgMask = 1.0 - carMask;
+        float flankShape = smoothstep(0.08, 0.32, abs(uv.x - 0.5)) * 0.78 + 0.24;
+        float vertShape = smoothstep(0.05, 0.55, uv.y) * (1.0 - smoothstep(0.75, 0.98, uv.y) * 0.48);
+        float floorZone = smoothstep(0.74, 0.88, uv.y);
+
+        float volDensity = smoothstep(0.36, 0.90, liveEnergy) * vertShape * flankShape;
+        float shapedVol = pow(volDensity, 1.65) * (0.34 + 0.36 * smoothstep(0.12, 0.65, rawE + 0.14));
+        vec3 liveGold = goldRamp(clamp(shapedVol * 0.95, 0.0, 0.96)) * bgMask;
+
+        // Soft screen composite (never blows out into neon/lemon yellow!)
+        vec3 finalCol = mix(vec3(0.014, 0.010, 0.006), baseCol, edgeAlpha);
+        vec3 liveLayer = liveGold * 0.42;
+        finalCol = 1.0 - (1.0 - finalCol) * (1.0 - liveLayer);
+
+        // Subtle shimmering burnished gold reflection across wet floor
+        float floorShimmer = floorZone * bgMask * smoothstep(0.38, 0.86, fbm(vec2(uv.x * 9.0, uv.y * 4.5 - uTime * 0.42))) * 0.16;
+        finalCol = 1.0 - (1.0 - finalCol) * (1.0 - goldRamp(0.74) * floorShimmer);
+
+        // Crisp floating champagne-gold sparks / embers (subtle, never noisy)
+        vec2 sparkGrid = vec2(uv.x * 18.0, uv.y * 11.0 + uTime * 1.25);
+        vec2 sCell = floor(sparkGrid);
+        vec2 sF = fract(sparkGrid) - 0.5;
+        float sSeed = hash21(sCell);
+        vec2 sOff = vec2(sin(uTime * 1.7 + sSeed * 19.0) * 0.24, (hash21(sCell + 3.7) - 0.5) * 0.34);
+        float sDist = length(sF - sOff);
+        float sBright = step(0.86, sSeed) * smoothstep(0.085, 0.0, sDist) * (0.45 + 0.55 * sin(uTime * 4.0 + sSeed * 25.0));
+        float sparkMask = bgMask * smoothstep(0.94, 0.10, uv.y);
+        finalCol = finalCol + vec3(0.92, 0.74, 0.28) * sBright * sparkMask * 0.78;
+
+        gl_FragColor = vec4(clamp(finalCol, 0.0, 1.0), 1.0);
+      }
+    `;
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    }
+
+    const vs = compile(gl.VERTEX_SHADER, vertSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fragSrc);
+    if (!vs || !fs) return null;
+
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      return null;
+    }
+
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const aPos = gl.getAttribLocation(prog, "aPos");
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    const uTex = gl.getUniformLocation(prog, "uTex");
+    const uCanvasSize = gl.getUniformLocation(prog, "uCanvasSize");
+    const uImgSize = gl.getUniformLocation(prog, "uImgSize");
+    const uTime = gl.getUniformLocation(prog, "uTime");
+    const uFrameIdx = gl.getUniformLocation(prog, "uFrameIdx");
+    const uIsPortrait = gl.getUniformLocation(prog, "uIsPortrait");
+
+    gl.uniform1i(uTex, 0);
+
+    let hasFrame = false;
+    let imgW = 1920;
+    let imgH = 1080;
+    let lastW = 0;
+    let lastH = 0;
+
+    return {
+      setFrame(img) {
+        if (!img || !img.naturalWidth) return;
+        imgW = img.naturalWidth;
+        imgH = img.naturalHeight;
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        hasFrame = true;
+      },
+      render(timeSec, frameIdx) {
+        if (!hasFrame) return;
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+        const targetW = Math.max(1, Math.round(rect.width * dpr));
+        const targetH = Math.max(1, Math.round(rect.height * dpr));
+        if (targetW !== lastW || targetH !== lastH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+          gl.viewport(0, 0, targetW, targetH);
+          lastW = targetW;
+          lastH = targetH;
+        }
+        gl.uniform2f(uCanvasSize, targetW, targetH);
+        gl.uniform2f(uImgSize, imgW, imgH);
+        gl.uniform1f(uTime, timeSec);
+        gl.uniform1f(uFrameIdx, frameIdx);
+        gl.uniform1f(uIsPortrait, rect.height > rect.width ? 1.0 : 0.0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      },
+      dispose() {
+        gl.deleteTexture(tex);
+        gl.deleteBuffer(buf);
+        gl.deleteProgram(prog);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+      }
+    };
+  }
+
   function drawFrameToCanvas(canvas, img) {
     if (!canvas || !img || !img.naturalWidth) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -825,7 +1233,7 @@
       ctx.drawImage(img, drawX, drawY, drawW, drawH);
       removeCornerSparkle(ctx, drawX, drawY, drawW, drawH, targetW, targetH);
     } else {
-      // Hero portrait (mobile): full 100% uncropped car cleanly scaled + feathered into warm studio glow & reflection
+      // Hero portrait (mobile fallback): original sharp car cleanly scaled + feathered
       ctx.clearRect(0, 0, targetW, targetH);
 
       drawW = Math.round(targetW * 1.22);
@@ -871,8 +1279,8 @@
         floorGlowY + targetH * 0.08,
         targetW * 0.85
       );
-      floorSheen.addColorStop(0, "rgba(215, 25, 32, 0.26)");
-      floorSheen.addColorStop(0.45, "rgba(139, 0, 0, 0.14)");
+      floorSheen.addColorStop(0, "rgba(201, 152, 46, 0.24)");
+      floorSheen.addColorStop(0.45, "rgba(130, 88, 16, 0.14)");
       floorSheen.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = floorSheen;
       ctx.fillRect(0, Math.max(0, floorGlowY - 60), targetW, targetH - Math.max(0, floorGlowY - 60));
@@ -886,8 +1294,8 @@
         haloY,
         targetW * 0.96
       );
-      skyHalo.addColorStop(0, "rgba(215, 25, 32, 0.24)");
-      skyHalo.addColorStop(0.5, "rgba(168, 15, 23, 0.12)");
+      skyHalo.addColorStop(0, "rgba(201, 152, 46, 0.22)");
+      skyHalo.addColorStop(0.5, "rgba(138, 94, 18, 0.12)");
       skyHalo.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = skyHalo;
       ctx.fillRect(0, 0, targetW, targetH);
@@ -979,6 +1387,10 @@
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
+    }
+    if (flameRafId !== null) {
+      cancelAnimationFrame(flameRafId);
+      flameRafId = null;
     }
     if (grainTimer !== null) {
       clearInterval(grainTimer);
@@ -1111,6 +1523,144 @@
     });
 
     return ordered;
+  }
+
+  function renderAccessoryAccordionSlidesHtml() {
+    const cats = (CFG.navigation && CFG.navigation.productCategories) || [];
+
+    return cats
+      .map((cat, idx) => {
+        const num = String(idx + 1).padStart(2, "0");
+        const isOpen = idx === serviceSectionState.activeIndex;
+        const meta = SHOWCASE_ACCESSORY_MEDIA[cat.label] || {};
+        const aiImage = meta.image || "";
+        const kicker = meta.kicker || "ACCESSORIES";
+        const desc = meta.desc || cat.collectionDesc || cat.tagline || "";
+        const catUrl = `#/shop?cat=${encodeURIComponent(cat.label)}`;
+
+        return `
+          <div id="acc-cat-${escapeHtml(slugifyNav(cat.label))}"
+               class="service-slide ${isOpen ? "is-open" : ""}"
+               data-index="${idx}"
+               data-service-name="${escapeHtml(cat.label)}"
+               role="button"
+               tabindex="0"
+               aria-expanded="${isOpen ? "true" : "false"}"
+               aria-label="${escapeHtml(num + " " + cat.label)}">
+
+            <div class="service-slide-media">
+              <div class="media-slot">
+                <img src="${escapeHtml(aiImage)}"
+                     alt="${escapeHtml(cat.label)}"
+                     loading="${idx === 0 ? "eager" : "lazy"}" />
+              </div>
+            </div>
+
+            <div class="service-slide-closed-ui">
+              <span class="num-badge">${escapeHtml(num)}</span>
+              <span class="service-closed-title">${escapeHtml(cat.label)}</span>
+            </div>
+
+            <div class="service-slide-open-ui">
+              <div class="service-open-top">
+                <span class="mono-label gold" style="letter-spacing:0.16em;">${escapeHtml(num + " · " + kicker)}</span>
+                <h3 class="service-open-title">${escapeHtml(cat.label)}</h3>
+              </div>
+
+              <div class="service-open-bottom">
+                <p class="body-copy service-open-line" data-stagger="1" style="color: var(--white);">
+                  ${escapeHtml(desc)}
+                </p>
+
+                <div class="service-meta-grid service-open-line" data-stagger="2">
+                  <div class="service-meta-cell">
+                    <span class="mono-label gold" style="font-size:10px;">CATEGORY</span>
+                    <span class="service-meta-val">${escapeHtml(meta.categoryType || cat.label)}</span>
+                  </div>
+                  <div class="service-meta-cell">
+                    <span class="mono-label gold" style="font-size:10px;">COLLECTION</span>
+                    <span class="service-meta-val">${escapeHtml(meta.collection || cat.label)}</span>
+                  </div>
+                  <div class="service-meta-cell">
+                    <span class="mono-label gold" style="font-size:10px;">FITMENT</span>
+                    <span class="service-meta-val">${escapeHtml(meta.fitment || "STUDIO FITMENT")}</span>
+                  </div>
+                </div>
+
+                <div class="service-open-actions service-open-line" data-stagger="3">
+                  <a href="${catUrl}" class="btn btn-gold-primary" data-cursor="VIEW">EXPLORE PRODUCTS &rarr;</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function renderExploreAccessoriesCardsHtml() {
+    const cats = (CFG.navigation && CFG.navigation.productCategories) || [];
+    const allProducts = STORE.getProducts();
+    const usedImages = new Set();
+
+    return cats
+      .map((cat) => {
+        const matches = allProducts.filter((p) => productMatchesCategory(p, cat));
+        const leadProd = matches.find((p) => p.image && !usedImages.has(p.image)) || matches[0] || null;
+        const imgSrc = leadProd && leadProd.image && !usedImages.has(leadProd.image) ? leadProd.image : "";
+        if (imgSrc) usedImages.add(imgSrc);
+
+        const prices = matches.map((p) => Number(p.pricePaise || 0)).filter((n) => n > 0);
+        const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
+        const catUrl = `#/shop?cat=${encodeURIComponent(cat.label)}`;
+        const countLabel =
+          matches.length > 0
+            ? `${matches.length} ${matches.length === 1 ? "PRODUCT" : "PRODUCTS"}${minPrice > 0 ? " · FROM " + STORE.formatINR(minPrice) : ""}`
+            : "STUDIO ENQUIRY";
+
+        const mediaHtml = imgSrc
+          ? `<div class="explore-card-media">
+               <img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(cat.label)}" loading="lazy" />
+             </div>`
+          : `<div class="explore-card-media is-icon-stage">
+               <span class="explore-card-icon-badge" aria-hidden="true">${productCategoryIconSvg(cat.icon)}</span>
+               <span class="mono-label explore-card-pending">CATALOGUE ITEMS PENDING</span>
+             </div>`;
+
+        const addOrEnquireBtn =
+          leadProd && leadProd.id && leadProd.stock > 0
+            ? `<button type="button"
+                       class="btn btn-primary btn-quick-add explore-btn-cart"
+                       data-product-id="${escapeHtml(leadProd.id)}"
+                       data-cursor="BOOK">
+                 <span>Add to Cart</span>
+               </button>`
+            : `<a href="${escapeHtml(whatsappUrl("Hi ROYAL CAR ACCESSORIES, please share options and pricing for " + cat.label + "."))}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn explore-btn-enquire"
+                  data-cursor="ENQUIRE">Enquire</a>`;
+
+        return `
+          <article class="explore-acc-card">
+            <a href="${catUrl}" class="explore-card-media-link" data-cursor="VIEW" aria-label="View ${escapeHtml(cat.label)}">
+              ${mediaHtml}
+            </a>
+            <div class="explore-card-body">
+              <div class="explore-card-meta-row">
+                <span class="mono-label explore-card-count">${escapeHtml(countLabel)}</span>
+              </div>
+              <h3 class="explore-card-title">${escapeHtml(cat.label)}</h3>
+              <p class="explore-card-desc">${escapeHtml(cat.collectionDesc || cat.tagline || "")}</p>
+            </div>
+            <div class="explore-card-actions">
+              <a href="${catUrl}" class="btn explore-btn-view" data-cursor="VIEW">View Products</a>
+              ${addOrEnquireBtn}
+            </div>
+          </article>
+        `;
+      })
+      .join("");
   }
 
   function renderAdditionalCatalogueRowsHtml(entries) {
@@ -1565,90 +2115,51 @@
         </div>
       </section>
 
-      <!-- SECTION 4 — ALL 13 SERVICES -->
-      <section id="section-services" class="services-section" aria-label="ROYAL CAR ACCESSORIES Services">
+      <!-- SECTION 4 — COMPLETE AUTOMOTIVE ACCESSORIES (8 Expandable Category Panels) -->
+      <section id="section-services" class="services-section acc-showcase-section" aria-label="Complete Automotive Accessories">
         <div class="container">
           <div class="section-header">
-            <span class="mono-label orange">WHAT WE DO</span>
+            <span class="mono-label gold">ROYAL CAR ACCESSORIES · CATALOGUE</span>
             <h2 class="display-store reveal-headline">
-              <span class="line-mask"><span class="line-inner">Complete automotive <span class="accent-word">solutions</span></span></span>
-              <span class="line-mask" data-stagger="1"><span class="line-inner">under one roof</span></span>
+              <span class="line-mask"><span class="line-inner">COMPLETE AUTOMOTIVE <span class="gold-word">ACCESSORIES</span></span></span>
+              <span class="line-mask" data-stagger="1"><span class="line-inner">UPGRADE YOUR DRIVE</span></span>
             </h2>
           </div>
         </div>
 
-        <!-- Part 1: 8 Featured Services Hover Accordion -->
-        <div id="services-accordion" class="services-accordion${serviceSectionState.entered ? " is-entered is-interactive" : ""}" role="region" aria-label="Featured studio services">
-          ${featuredServices
-        .map((srv, idx) => {
-          const isOpen = idx === serviceSectionState.activeIndex;
-          return `
-              <div id="service-${escapeHtml(srv.id)}" class="service-slide ${isOpen ? "is-open" : ""}"
-                   data-index="${idx}"
-                   data-service-name="${escapeHtml(srv.name)}"
-                   role="button"
-                   tabindex="0"
-                   aria-expanded="${isOpen ? "true" : "false"}"
-                   aria-label="${escapeHtml(srv.num + " " + srv.name)}">
-                <div class="service-slide-media">
-                  ${mediaSlotHtml({
-            src: srv.image,
-            alt: srv.alt,
-            fallbackName: srv.name,
-            lazy: false
-          })}
-                </div>
-
-                <div class="service-slide-closed-ui">
-                  <span class="num-badge">${escapeHtml(srv.num)}</span>
-                  <span class="service-closed-title">${escapeHtml(srv.name)}</span>
-                </div>
-
-                <div class="service-slide-open-ui">
-                  <div class="service-open-top">
-                    <span class="mono-label orange service-open-cat">${escapeHtml(srv.num + " · " + srv.category)}</span>
-                    <h3 class="service-open-title">${escapeHtml(srv.name)}</h3>
-                  </div>
-
-                  <div class="service-open-bottom">
-                    <p class="body-copy service-open-line" data-stagger="1">${escapeHtml(srv.description)}</p>
-                    <div class="service-meta-grid service-open-line" data-stagger="2">
-                      <div class="service-meta-cell">
-                        <span class="mono-label orange">CATEGORY</span>
-                        <span class="service-meta-val">${escapeHtml(srv.category)}</span>
-                      </div>
-                      <div class="service-meta-cell">
-                        <span class="mono-label orange">STARTING FROM</span>
-                        <span class="service-meta-val">${escapeHtml(srv.startingFrom)}</span>
-                      </div>
-                      <div class="service-meta-cell">
-                        <span class="mono-label orange">SUITS</span>
-                        <span class="service-meta-val">${escapeHtml(srv.suits)}</span>
-                      </div>
-                    </div>
-                    <div class="service-open-actions service-open-line" data-stagger="3">
-                      <button type="button" class="btn btn-primary btn-enquire-service" data-service="${escapeHtml(srv.name)}" data-cursor="ENQUIRE">Enquire &rarr;</button>
-                      ${srv.shopLink
-              ? `<a href="${escapeHtml(srv.shopLink)}" class="text-link-orange" data-cursor="VIEW">${escapeHtml(srv.shopLinkLabel)}</a>`
-              : ""
-            }
-                    </div>
-                  </div>
-                </div>
-              </div>
-            `;
-        })
-        .join("")}
+        <!-- Part 1: 8 Expandable Product Category Panels -->
+        <div id="services-accordion" class="services-accordion acc-accordion${serviceSectionState.entered ? " is-entered is-interactive" : ""}" role="region" aria-label="Automotive accessory collections">
+          ${renderAccessoryAccordionSlidesHtml()}
         </div>
 
         <!-- Part 2: "And more" — Additional Product Catalogue -->
         <div id="section-and-more" class="container services-more">
           <div class="services-more-head">
             <span class="mono-label gold">AND MORE</span>
-            <h3 class="display-store services-more-title">Additional <span class="accent-word">Catalogue</span></h3>
+            <h3 class="display-store services-more-title">Additional <span class="gold-word">Catalogue</span></h3>
           </div>
           <div id="andmore-catalogue-list" class="catalogue-list">
             ${renderAdditionalCatalogueRowsHtml(additionalCatalogue)}
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 4B — EXPLORE OUR ACCESSORIES (8 Category Collections) -->
+      <section id="section-explore-accessories" class="explore-acc-section section-pad" aria-label="Explore Our Accessories">
+        <div class="container">
+          <div class="explore-acc-head">
+            <div class="section-header" style="margin-bottom: 0;">
+              <span class="mono-label racex-kicker-gold">PRODUCT COLLECTIONS</span>
+              <h2 class="display-store reveal-headline">
+                <span class="line-mask"><span class="line-inner">EXPLORE OUR <span class="accent-word">ACCESSORIES</span></span></span>
+              </h2>
+              <p class="body-copy explore-acc-sub">Discover premium automotive accessories designed to enhance your driving experience.</p>
+            </div>
+            <a href="#/shop" class="btn racex-btn-viewall" data-cursor="VIEW">View All Products &rarr;</a>
+          </div>
+
+          <div id="explore-accessories-grid" class="explore-acc-grid">
+            ${renderExploreAccessoriesCardsHtml()}
           </div>
         </div>
       </section>
@@ -1971,30 +2482,21 @@
       setupServicesAccordion(accordionEl);
     }
 
-    // 2b. Marquee category clickable navigation -> existing services
+    // 2b. Marquee category clickable navigation -> accessory panels & store
     document.querySelectorAll("[data-marquee-cat]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const cat = btn.getAttribute("data-marquee-cat");
-        if (cat === "mats") {
-          window.location.hash = "#/shop?q=Mat";
-          return;
-        }
-        const slideMap = { ppf: 0, ceramic: 1, wheels: 2, "4x4": 3 };
-        if (cat === "audio") {
-          const audioTarget =
-            document.getElementById("section-and-more") || document.getElementById("section-services");
-          scrollToWithNavOffset(audioTarget);
-          return;
-        }
-        const idx = slideMap[cat];
-        const acc = document.getElementById("services-accordion");
-        if (acc && typeof idx === "number") {
-          acc.dataset.hoverLockUntil = String(Date.now() + 1300);
-          if (typeof acc._openSlide === "function") {
-            acc._openSlide(idx);
+        const panelMap = { ppf: 3, audio: 4, mats: 5 };
+        if (typeof panelMap[cat] === "number") {
+          const acc = document.getElementById("services-accordion");
+          if (acc) {
+            acc.dataset.hoverLockUntil = String(Date.now() + 1300);
+            if (typeof acc._openSlide === "function") acc._openSlide(panelMap[cat]);
+            scrollToWithNavOffset(acc);
+            return;
           }
-          scrollToWithNavOffset(acc);
         }
+        window.location.hash = "#/shop";
       });
     });
 
@@ -2201,6 +2703,23 @@
         bindQuickAddButtons(recGrid);
       }
 
+      const accEl = document.getElementById("services-accordion");
+      if (accEl) {
+        accEl.innerHTML = renderAccessoryAccordionSlidesHtml();
+        if (typeof serviceCleanupFn === "function") {
+          serviceCleanupFn();
+          serviceCleanupFn = null;
+        }
+        setupServicesAccordion(accEl);
+        bindQuickAddButtons(accEl);
+      }
+
+      const exploreEl = document.getElementById("explore-accessories-grid");
+      if (exploreEl) {
+        exploreEl.innerHTML = renderExploreAccessoriesCardsHtml();
+        bindQuickAddButtons(exploreEl);
+      }
+
       const moreEl = document.getElementById("andmore-catalogue-list");
       if (moreEl) {
         moreEl.innerHTML = renderAdditionalCatalogueRowsHtml(getAdditionalCatalogueEntries());
@@ -2211,11 +2730,12 @@
 
     const homeFeaturedGrid = document.getElementById("home-featured-grid");
     const homeRecGrid = document.getElementById("home-recommended-grid");
+    const exploreAccGrid = document.getElementById("explore-accessories-grid");
     const moreCatalogueEl = document.getElementById("andmore-catalogue-list");
     if (STORE.isProductsLoaded()) {
       renderHomeShowcaseContent("ALL");
       bindQuickAddButtons(appEl);
-    } else if (homeFeaturedGrid || homeRecGrid || moreCatalogueEl) {
+    } else if (homeFeaturedGrid || homeRecGrid || exploreAccGrid || moreCatalogueEl) {
       STORE.ensureProducts()
         .then(() => {
           if (currentRoute !== "home") return;
@@ -2335,7 +2855,7 @@
       });
 
       slide.addEventListener("click", (e) => {
-        if (e.target.closest("a, button.btn-enquire-service")) return;
+        if (e.target.closest("a, button")) return;
         clearTimeout(hoverTimer);
         openSlide(idx);
       });
@@ -2365,6 +2885,7 @@
     const heroWrapper = document.getElementById("section-hero");
     const heroStage = heroWrapper ? heroWrapper.querySelector(".sticky-stage") : null;
     const heroCanvas = document.getElementById("hero-canvas");
+    const heroGoldRenderer = createHeroGoldRenderer(heroCanvas);
     const heroProgressFill = document.getElementById("hero-progress-fill");
     const heroScrollHint = document.getElementById("hero-scroll-hint");
     const heroCurtain = document.getElementById("hero-curtain");
@@ -2408,10 +2929,11 @@
     window.addEventListener("resize", onResize);
     window.addEventListener("orientationchange", onResize);
 
-    function tick() {
+    function tick(ts) {
       if (!homeEffectsActive) {
         window.removeEventListener("resize", onResize);
         window.removeEventListener("orientationchange", onResize);
+        if (heroGoldRenderer) heroGoldRenderer.dispose();
         return;
       }
 
@@ -2420,7 +2942,7 @@
       const framesUpdated = frameLoadedTick !== lastSeenFrameTick;
       lastSeenFrameTick = frameLoadedTick;
 
-      // 1. Unified Hero Scroll-Scrubbed Canvas (skip work when far offscreen after first paint)
+      // 1. Unified Hero Scroll-Scrubbed Canvas (live GPU metallic gold flames even when stationary!)
       if (heroWrapper && heroCanvas) {
         const heroRect = heroWrapper.getBoundingClientRect();
         const heroNear = forceRedraw || (heroRect.bottom > -120 && heroRect.top < vh + 120);
@@ -2440,10 +2962,17 @@
           if (roundedHero !== heroLastDrawn || forceRedraw || needHeroUpgrade) {
             const img = findNearestLoadedImage("hero", roundedHero);
             if (img) {
-              drawFrameToCanvas(heroCanvas, img);
+              if (heroGoldRenderer) {
+                heroGoldRenderer.setFrame(img);
+              } else {
+                drawFrameToCanvas(heroCanvas, img);
+              }
               heroLastDrawn = roundedHero;
               heroLastDrawnExact = Boolean(framePool.heroLoaded[roundedHero]);
             }
+          }
+          if (heroGoldRenderer) {
+            heroGoldRenderer.render((ts || performance.now()) * 0.001, heroCurrent);
           }
 
           if (Math.abs(progress - lastHeroProgress) > 0.0008 || forceRedraw) {
@@ -2838,8 +3367,29 @@
   }
 
   // ---- Store Route Views ----
-  const shopFilterState = { search: "", category: "All", sort: "featured" };
+  const shopFilterState = { search: "", category: "All", sort: "featured", make: "", model: "" };
   const shopReturnState = { visitedShop: false, scrollY: 0, restorePending: false };
+
+  function isProductVehicleSpecific(prod) {
+    if (!prod) return false;
+    const cat = String(prod.category || "").toLowerCase();
+    const text = `${prod.name || ""} ${prod.compatibility || ""}`.toLowerCase();
+    if (/frame|seat cover/i.test(cat)) return true;
+    const makes = (CFG.navigation && CFG.navigation.seatCoverMakes) || [];
+    if (/\buniversal\b|\bmulti-socket\b|\ball\b/i.test(text)) return false;
+    return makes.some((m) => text.includes(m.name.toLowerCase()));
+  }
+
+  function productMatchesVehicle(prod, makeName, modelName) {
+    if (!makeName && !modelName) return true;
+    if (!isProductVehicleSpecific(prod)) return true; // Keep universal products accessible
+    const hay = `${prod.name || ""} ${prod.compatibility || ""} ${prod.summary || ""} ${prod.description || ""}`.toLowerCase();
+    if (modelName) {
+      return hay.includes(modelName.toLowerCase());
+    }
+    const cleanMake = makeName.toLowerCase().replace("maruti suzuki", "suzuki");
+    return hay.includes(makeName.toLowerCase()) || hay.includes(cleanMake);
+  }
 
   function renderShopPage() {
     const hashQuery = getHashQueryParams();
@@ -2855,7 +3405,11 @@
     } else if (!shopReturnState.restorePending) {
       shopFilterState.search = "";
       shopFilterState.category = "All";
+      shopFilterState.make = "";
+      shopFilterState.model = "";
     }
+
+    const allMakes = (CFG.navigation && CFG.navigation.seatCoverMakes) || [];
 
     appEl.innerHTML = `
       <div class="store-page">
@@ -2869,19 +3423,30 @@
           <div class="shop-controls">
             <div class="shop-search-wrap">
               <label for="shop-search" class="sr-only">Search products by name or category</label>
-              <input id="shop-search" type="search" class="input" placeholder="Search alloy wheels, audio, seat covers, lighting..." value="${escapeHtml(shopFilterState.search)}" />
+              <input id="shop-search" type="search" class="input" placeholder="Search LED bulbs, projectors, Android systems, speakers, films..." value="${escapeHtml(shopFilterState.search)}" />
             </div>
 
             <div id="shop-chips" class="shop-chips" role="group" aria-label="Filter by category"></div>
 
-            <div class="shop-sort-meta">
+            <div class="shop-sort-meta shop-filter-meta">
               <span id="shop-result-count" class="mono-label"></span>
-              <label for="shop-sort" class="sr-only">Sort products</label>
-              <select id="shop-sort" class="select">
-                <option value="featured" ${shopFilterState.sort === "featured" ? "selected" : ""}>Featured</option>
-                <option value="price-asc" ${shopFilterState.sort === "price-asc" ? "selected" : ""}>Price: Low to High</option>
-                <option value="price-desc" ${shopFilterState.sort === "price-desc" ? "selected" : ""}>Price: High to Low</option>
-              </select>
+              <div class="shop-fitment-selects">
+                <label for="shop-vehicle-make" class="sr-only">Filter by car manufacturer</label>
+                <select id="shop-vehicle-make" class="select">
+                  <option value="">All Vehicles (Universal + Specific)</option>
+                  ${allMakes.map((m) => `<option value="${escapeHtml(m.name)}" ${shopFilterState.make === m.name ? "selected" : ""}>${escapeHtml(m.name)}</option>`).join("")}
+                </select>
+                <label for="shop-vehicle-model" class="sr-only">Filter by car model</label>
+                <select id="shop-vehicle-model" class="select" ${shopFilterState.make ? "" : "disabled"}>
+                  <option value="">All Models</option>
+                </select>
+                <label for="shop-sort" class="sr-only">Sort products</label>
+                <select id="shop-sort" class="select">
+                  <option value="featured" ${shopFilterState.sort === "featured" ? "selected" : ""}>Featured</option>
+                  <option value="price-asc" ${shopFilterState.sort === "price-asc" ? "selected" : ""}>Price: Low to High</option>
+                  <option value="price-desc" ${shopFilterState.sort === "price-desc" ? "selected" : ""}>Price: High to Low</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -2894,9 +3459,43 @@
 
     const searchInput = document.getElementById("shop-search");
     const chipsWrap = document.getElementById("shop-chips");
+    const makeSelect = document.getElementById("shop-vehicle-make");
+    const modelSelect = document.getElementById("shop-vehicle-model");
     const sortSelect = document.getElementById("shop-sort");
     const countEl = document.getElementById("shop-result-count");
     const gridMount = document.getElementById("shop-grid-mount");
+
+    function populateModelSelect() {
+      if (!modelSelect) return;
+      const mk = allMakes.find((m) => m.name === shopFilterState.make);
+      if (!mk) {
+        shopFilterState.model = "";
+        modelSelect.innerHTML = `<option value="">All Models</option>`;
+        modelSelect.disabled = true;
+        return;
+      }
+      const models = (mk.models || []).map((m) => (typeof m === "string" ? m : m.modelName)).filter(Boolean);
+      if (!models.includes(shopFilterState.model)) shopFilterState.model = "";
+      modelSelect.disabled = false;
+      modelSelect.innerHTML = `<option value="">All ${escapeHtml(mk.name)} Models</option>` +
+        models.map((mdl) => `<option value="${escapeHtml(mdl)}" ${shopFilterState.model === mdl ? "selected" : ""}>${escapeHtml(mdl)}</option>`).join("");
+    }
+    populateModelSelect();
+
+    if (makeSelect) {
+      makeSelect.addEventListener("change", () => {
+        shopFilterState.make = makeSelect.value;
+        shopFilterState.model = "";
+        populateModelSelect();
+        updateGrid();
+      });
+    }
+    if (modelSelect) {
+      modelSelect.addEventListener("change", () => {
+        shopFilterState.model = modelSelect.value;
+        updateGrid();
+      });
+    }
 
     function renderCategoryChips() {
       const products = STORE.getProducts();
@@ -2939,8 +3538,10 @@
           p.name.toLowerCase().includes(q) ||
           (p.category && p.category.toLowerCase().includes(q)) ||
           (p.summary && p.summary.toLowerCase().includes(q)) ||
+          (p.compatibility && p.compatibility.toLowerCase().includes(q)) ||
           p.brand.toLowerCase().includes(q);
-        return matchCat && matchQuery;
+        const matchVehicle = productMatchesVehicle(p, shopFilterState.make, shopFilterState.model);
+        return matchCat && matchQuery && matchVehicle;
       });
 
       if (shopFilterState.sort === "price-asc") {

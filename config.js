@@ -22,14 +22,14 @@ window.HUNTERZ_CONFIG = {
   // Backend prices & dynamic SKUs are read live from the store catalogue (STORE.getProducts()) at render time.
   navigation: {
     productCategories: [
-      { label: "Android Systems", category: "Android Systems", icon: "android", query: "Android", aliases: ["android system", "car android", "android player"] },
-      { label: "LED Headlight Bulbs", category: "LED Headlight Bulbs", icon: "bulb", query: "LED Headlight", aliases: ["led headlight", "headlight bulb"] },
-      { label: "LED Projectors", category: "LED Projectors", icon: "projector", query: "Projector", aliases: ["projector", "bi-led", "biled"] },
-      { label: "Glass Films", category: "Car Glass Films", icon: "film", query: "Glass Film", aliases: ["glass film", "sun film", "tint", "rxc", "rxg"] },
-      { label: "Car Speakers", category: "Car Speakers", icon: "speaker", query: "Speaker", aliases: ["speaker", "coaxial", "component"] },
-      { label: "Car Mats", category: "Car Mats", icon: "mats", query: "Mat", aliases: ["car mat", "floor mat", "boot mat", "7d mat", "5d mat", "3d mat", "custom-fit mat", "7d", "5d", "3d", "mats"] },
-      { label: "Steering Accessories", category: "Steering Accessories", icon: "steering", query: "Steering", aliases: ["steering", "steering wheel cover", "steering cover", "leather steering", "sport steering"] },
-      { label: "Pillows & Headrests", category: "Headrests & Cushions", icon: "pillow", query: "Headrest", aliases: ["headrest", "head rest", "neck rest", "pillow", "cushion", "lumbar"] }
+      { label: "Android Systems", category: "Android Systems", collectionDesc: "X1 Series QLED car Android stereos in 4GB+64GB and 2GB+32GB configurations with CarPlay & Android Auto.", icon: "android", query: "Android", aliases: ["android system", "car android", "android player"] },
+      { label: "LED Headlight Bulbs", category: "LED Headlight Bulbs", collectionDesc: "X1 Series 220W 24,000-lumen IP67 LED headlight bulb pairs in 6000K Pure White and 4500K Warm White.", icon: "bulb", query: "LED Headlight", aliases: ["led headlight", "headlight bulb"] },
+      { label: "LED Projectors", category: "LED Projectors", collectionDesc: "3-inch Bi-LED and Double-Laser Tri-Colour projector lenses with 300m throw and IP68 weather sealing.", icon: "projector", query: "Projector", aliases: ["projector", "bi-led", "biled"] },
+      { label: "Glass Films", category: "Car Glass Films", collectionDesc: "RXC (5-year) & RXG (3-year) automotive heat-rejection window films blocking 99% UV and up to 89% IR rays.", icon: "film", query: "Glass Film", aliases: ["glass film", "sun film", "tint", "rxc", "rxg"] },
+      { label: "Car Speakers", category: "Car Speakers", collectionDesc: "120W RMS 3-Way and 100W RMS 2-Way Model 62C / 60C glass-fibre cone component and coaxial car speakers.", icon: "speaker", query: "Speaker", aliases: ["speaker", "coaxial", "component"] },
+      { label: "Car Mats", category: "Car Mats", collectionDesc: "7D, 5D, 3D, boot mats and tailored cabin floor protection fitted at our studio on model-specific enquiry.", icon: "mats", query: "Mat", aliases: ["car mat", "floor mat", "boot mat", "7d mat", "5d mat", "3d mat", "custom-fit mat", "7d", "5d", "3d", "mats"] },
+      { label: "Steering Accessories", category: "Steering Accessories", collectionDesc: "Custom leather, sport-contour and OEM-matched steering wheel wraps fitted cleanly at our Vijayawada studio.", icon: "steering", query: "Steering", aliases: ["steering", "steering wheel cover", "steering cover", "leather steering", "sport steering"] },
+      { label: "Pillows & Headrests", category: "Headrests & Cushions", collectionDesc: "RACEX contoured suede neck headrest pairs and ergonomic coccyx seat cushions in five interior shades.", icon: "pillow", query: "Headrest", aliases: ["headrest", "head rest", "neck rest", "pillow", "cushion", "lumbar"] }
     ],
     seatCoverOptions: [
       {
